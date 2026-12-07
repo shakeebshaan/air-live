@@ -1,0 +1,16 @@
+# Gradle and Android Studio
+.gradle/
+build/
+local.properties
+.idea/
+*.iml
+captures/
+.externalNativeBuild/
+.cxx/
+# Signing keys and secrets never go in this repo
+*.jks
+*.keystore
+*.p12
+*.pem
+*.env
+signing.properties
