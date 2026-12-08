@@ -41,7 +41,7 @@ class MotionTest {
         assertEquals(CounterSample(5, 7), CounterSample.parse(CounterSample(5, 7).line()))
     }
 
-    @Test fun guessesWhatHeIsDoingWithoutPlayServices() {
+    @Test fun guessesWhatTheWearerIsDoingWithoutPlayServices() {
         assertEquals(Doing.VEHICLE, DoingMath.guess(55f, null, 0.05f))
         assertEquals(Doing.RUN, DoingMath.guess(null, 165, 0.5f))
         assertEquals(Doing.RUN, DoingMath.guess(11f, 120, null))
@@ -105,42 +105,14 @@ class MotionTest {
         assertEquals("Recording · band lost, reconnecting" to "0:05  ·  tap Stop to end", RecordPlan.text(null, false, false, 4.0, 5))
     }
 
-    @Test fun autoLiteOnlyWhenFramesStaySlow() {
-        fun run(ms: List<Float>): Boolean {
-            val b = FrameBudget()
-            var t = 1_000_000_000L
-            var lite = false
-            for (d in ms) { t += (d * 1_000_000).toLong(); lite = b.frame(t) }
-            return lite
-        }
-        assertFalse(run(List(300) { 16.7f }))
-        assertTrue(run(List(300) { 33.3f }))
-        assertFalse(run(List(150) { 16.7f } + listOf(900f) + List(150) { 16.7f })) // a pause is not slowness
-        assertFalse(run(List(300) { if (it % 10 == 0) 50f else 16.7f })) // an odd hitch is fine
-    }
-
-    @Test fun liquidLevelFillsTheRingByArea() {
-        val ri = 40.0
-        val ro = 55.0
-        assertEquals(0.0, Liquid.level(0.5, ri, ro), 1e-6)
-        assertEquals(ro, Liquid.level(0.0, ri, ro), 1e-6)
-        assertEquals(-ro, Liquid.level(1.0, ri, ro), 1e-6)
-        for (f in listOf(0.1, 0.25, 0.8)) {
-            val s = Liquid.level(f, ri, ro)
-            val filled = (Liquid.cap(ro, s) - Liquid.cap(ri, s)) / (PI * (ro * ro - ri * ri))
-            assertEquals(f, filled, 1e-6)
-        }
-        assertTrue(Liquid.level(0.25, ri, ro) > 0) // a quarter full stands below the centre
-    }
-
     @Test fun mapTilesMaths() {
         assertEquals(128.0, Mercator.x(0.0, 0.0), 1e-9)
         assertEquals(128.0, Mercator.y(0.0, 0.0), 1e-9)
         assertEquals(256.0 * 2, Mercator.x(180.0, 1.0), 1e-9)
-        val x = Mercator.x(8.5417, 15.0)
-        val y = Mercator.y(47.3769, 15.0)
-        assertEquals(8.5417, Mercator.lon(x, 15.0), 1e-9)
-        assertEquals(47.3769, Mercator.lat(y, 15.0), 1e-9)
+        val x = Mercator.x(12.3456, 15.0) // made-up point
+        val y = Mercator.y(-23.4567, 15.0)
+        assertEquals(12.3456, Mercator.lon(x, 15.0), 1e-9)
+        assertEquals(-23.4567, Mercator.lat(y, 15.0), 1e-9)
         // about 1 km square at 47 N fits a 300 px view at zoom 14-15
         val z = Mercator.fit(47.0, 47.009, 8.0, 8.0132, 300.0, 300.0, 20.0)
         assertTrue("zoom $z", z in 14.0..15.5)

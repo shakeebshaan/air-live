@@ -1,0 +1,722 @@
+package app.small.airlive
+
+import java.time.DayOfWeek
+import java.time.Instant
+import java.time.LocalDate
+import java.time.ZoneId
+import java.util.Locale
+import kotlin.math.PI
+import kotlin.math.abs
+import kotlin.math.acos
+import kotlin.math.atan2
+import kotlin.math.cos
+import kotlin.math.floor
+import kotlin.math.max
+import kotlin.math.min
+import kotlin.math.pow
+import kotlin.math.roundToInt
+import kotlin.math.sin
+import kotlin.math.sqrt
+import kotlin.math.tan
+
+/*
+ * Air Live 3.2 "Places": every day's trail recorded by itself (D26) and what the trails tell over weeks (D5-D25).
+ * Pure functions on fixes, activity changes and the band's minutes, so they are tested off the phone. Nothing here
+ * guesses a line between fixes it does not have: poor fixes and jumps are dropped, gaps stay gaps.
+ */
+
+/** D26: on or off, and paused until (epoch ms). */
+data class TrailCfg(val on: Boolean = false, val pausedUntil: Long = 0, val autoWorkouts: Boolean = true) {
+    fun line() = "${if (on) 1 else 0},$pausedUntil,${if (autoWorkouts) 1 else 0}"
+
+    companion object {
+        fun parse(s: String?): TrailCfg {
+            val p = s?.split(',') ?: return TrailCfg()
+            return TrailCfg(p[0] == "1", p.getOrNull(1)?.toLongOrNull() ?: 0, p.getOrNull(2) != "0")
+        }
+    }
+}
+
+/** D26: a stretch of a day's trail in one way of moving: points [from]..[to] of the day's fixes. */
+data class Leg(val from: Int, val to: Int, val mode: Doing, val metres: Double, val secs: Long, val start: Long, val end: Long)
+
+/** D26: where the phone stayed between two legs (5 minutes or more). */
+data class Stop(val lat: Double, val lon: Double, val from: Long, val to: Long) {
+    val minutes: Int get() = ((to - from) / 60_000).toInt()
+}
+
+data class DayTrail(
+    val date: LocalDate, val pts: List<Pt>, val legs: List<Leg>, val stops: List<Stop>, val km: Map<Doing, Double>,
+    val movingS: Long, val liveHr: Int, val syncedHr: Int, val dropped: Int,
+) {
+    val totalKm: Double get() = km.values.sum()
+    fun legPts(l: Leg): List<Pt> = pts.subList(l.from, l.to + 1)
+}
+
+object TrailMath {
+    const val MAX_ACC = 20f
+    const val GAP_MS = 3 * 60_000L
+    const val STOP_MS = 5 * 60_000L
+
+    /** The GPS interval for a way of moving: faster = more often, so the line keeps its shape (2 to 5 s). */
+    fun intervalMs(d: Doing?): Long = when (d) {
+        Doing.BIKE -> 2_000
+        Doing.RUN -> 3_000
+        else -> 5_000
+    }
+
+    /** Fastest believable speed between two kept fixes (m/s): a jump faster than this is a bad fix, not a move. */
+    fun maxSpeed(d: Doing?): Double = when (d) {
+        Doing.VEHICLE -> 70.0
+        Doing.BIKE -> 25.0
+        null -> 70.0
+        else -> 12.0
+    }
+
+    /** Keep a fix: accurate to 20 m or better, not before the last, and no jump faster than the way of moving allows. */
+    fun keep(last: Pt?, p: Pt, mode: Doing?): Boolean {
+        if (p.acc > MAX_ACC) return false
+        if (last == null) return true
+        if (p.t <= last.t) return false
+        val d = TrackMath.dist(last, p)
+        val dt = (p.t - last.t) / 1000.0
+        // after a long gap any place is believable: the trail breaks there anyway
+        if (p.t - last.t > GAP_MS) return true
+        return d / dt <= maxSpeed(mode) + 3.0
+    }
+
+    fun modeAt(marks: List<DoingMark>, t: Long): Doing? = marks.lastOrNull { it.t <= t }?.what
+
+    /** A rough way of moving from speed alone, only where activity recognition said nothing. */
+    fun guess(mps: Double): Doing = when {
+        mps < 2.3 -> Doing.WALK
+        mps < 4.6 -> Doing.RUN
+        mps < 9.0 -> Doing.BIKE
+        else -> Doing.VEHICLE
+    }
+
+    fun clean(pts: List<Pt>, marks: List<DoingMark>): Pair<List<Pt>, Int> {
+        val out = ArrayList<Pt>(pts.size)
+        var dropped = 0
+        for (p in pts.sortedBy { it.t }) {
+            if (keep(out.lastOrNull(), p, modeAt(marks, p.t)?.takeIf { it != Doing.STILL })) out += p else dropped++
+        }
+        return out to dropped
+    }
+
+    /** Legs: broken at gaps over 3 minutes and where activity recognition saw a change of way. */
+    fun legs(pts: List<Pt>, marks: List<DoingMark>): List<Leg> {
+        if (pts.size < 2) return emptyList()
+        val out = ArrayList<Leg>()
+        var a = 0
+        fun close(b: Int) {
+            if (b - a < 1) return
+            var m = 0.0
+            for (i in a + 1..b) m += TrackMath.dist(pts[i - 1], pts[i])
+            val secs = (pts[b].t - pts[a].t) / 1000
+            val said = modeAt(marks, pts[a].t + (pts[b].t - pts[a].t) / 2)?.takeIf { it != Doing.STILL }
+            val mode = said ?: guess(if (secs > 0) m / secs else 0.0)
+            out += Leg(a, b, mode, m, secs, pts[a].t, pts[b].t)
+        }
+        for (i in 1 until pts.size) {
+            val gap = pts[i].t - pts[i - 1].t > GAP_MS
+            val change = marks.any { it.t > pts[i - 1].t && it.t <= pts[i].t && it.what != Doing.STILL && it.what != modeAt(marks, pts[i - 1].t) }
+            if (gap) { close(i - 1); a = i } else if (change) { close(i - 1); a = i - 1 }
+        }
+        close(pts.size - 1)
+        return out.filter { it.to > it.from }
+    }
+
+    /** Stops: between two legs 5+ minutes apart, at the end of the first (the start of the next when that is 200 m off). */
+    fun stops(pts: List<Pt>, legs: List<Leg>): List<Stop> = legs.zipWithNext().mapNotNull { (x, y) ->
+        if (y.start - x.end < STOP_MS) return@mapNotNull null
+        val p = pts[x.to]
+        val q = pts[y.from]
+        if (TrackMath.dist(p, q) <= 200) Stop((p.lat + q.lat) / 2, (p.lon + q.lon) / 2, x.end, y.start) else Stop(p.lat, p.lon, x.end, y.start)
+    }
+
+    /** The band's synced heart rate for the minutes a fix has no live one (a minute with no reading stays empty). */
+    fun fillBpm(pts: List<Pt>, m: Minutes?, dayStart: Long): List<Pt> = if (m == null) pts else pts.map { p ->
+        if (p.bpm != null) p else {
+            val k = ((p.t - dayStart) / 60_000).toInt()
+            val v = m.hr.getOrNull(k)?.takeIf { it > 0 }
+            if (v != null) p.copy(bpm = v) else p
+        }
+    }
+
+    fun day(date: LocalDate, raw: List<Pt>, marks: List<DoingMark>, m: Minutes?, zone: ZoneId): DayTrail {
+        val (kept, dropped) = clean(raw, marks)
+        val live = kept.count { it.bpm != null }
+        val pts = fillBpm(kept, m, date.atStartOfDay(zone).toInstant().toEpochMilli())
+        val legs = legs(pts, marks)
+        val km = HashMap<Doing, Double>()
+        for (l in legs) km[l.mode] = (km[l.mode] ?: 0.0) + l.metres / 1000
+        return DayTrail(date, pts, legs, stops(pts, legs), km, legs.sumOf { it.secs }, live, pts.count { it.bpm != null } - live, dropped)
+    }
+
+    // ------------------------------------------------------------ D17 GPX
+
+    fun gpx(pts: List<Pt>, name: String): String {
+        val sb = StringBuilder()
+        sb.append("""<?xml version="1.0" encoding="UTF-8"?>""").append('\n')
+        sb.append("""<gpx version="1.1" creator="Air Live" xmlns="http://www.topografix.com/GPX/1/1" xmlns:gpxtpx="http://www.garmin.com/xmlschemas/TrackPointExtension/v1">""").append('\n')
+        sb.append("<trk><name>").append(name.replace("&", "&amp;").replace("<", "&lt;")).append("</name><trkseg>\n")
+        var last: Pt? = null
+        for (p in pts) {
+            if (last != null && p.t - last.t > GAP_MS) sb.append("</trkseg><trkseg>\n")
+            sb.append(String.format(Locale.US, "<trkpt lat=\"%.6f\" lon=\"%.6f\">", p.lat, p.lon))
+            p.alt?.let { sb.append(String.format(Locale.US, "<ele>%.1f</ele>", it)) }
+            sb.append("<time>").append(Instant.ofEpochMilli(p.t)).append("</time>")
+            p.bpm?.let { sb.append("<extensions><gpxtpx:TrackPointExtension><gpxtpx:hr>$it</gpxtpx:hr></gpxtpx:TrackPointExtension></extensions>") }
+            sb.append("</trkpt>\n")
+            last = p
+        }
+        sb.append("</trkseg></trk></gpx>\n")
+        return sb.toString()
+    }
+}
+
+// ---------------------------------------------------------------- D6 places, D7 commute, D23 door-step calm
+
+enum class PlaceKind(val label: String) { HOME("Home"), WORK("Work"), GYM("Gym"), OTHER("Place") }
+
+/** A place you named: its centre and kind. Kept in the app's private files. */
+data class Place(val id: Int, val lat: Double, val lon: Double, val kind: PlaceKind) {
+    fun line() = String.format(Locale.US, "%d,%.5f,%.5f,%s", id, lat, lon, kind.name)
+    val name: String get() = if (kind == PlaceKind.OTHER) "Place $id" else kind.label
+
+    companion object {
+        fun parse(s: String): Place? {
+            val p = s.trim().split(',')
+            if (p.size < 4) return null
+            return try {
+                Place(p[0].toInt(), p[1].toDouble(), p[2].toDouble(), PlaceKind.valueOf(p[3]))
+            } catch (_: Exception) {
+                null
+            }
+        }
+    }
+}
+
+/** Where the phone stayed (from [from] to [to], epoch ms). */
+data class Stay(val lat: Double, val lon: Double, val from: Long, val to: Long) {
+    val minutes: Int get() = ((to - from) / 60_000).toInt()
+}
+
+/** D6: one place found from the stays: time there, visits, the band's heart rate and steps while there. */
+data class PlaceSum(
+    val lat: Double, val lon: Double, val place: Place?, val minutes: Int, val visits: Int, val nightMin: Int, val workMin: Int,
+    val avgHr: Int?, val stepsPerH: Int?, val guess: PlaceKind?, val calmMin: Double? = null,
+)
+
+data class Commute(val date: LocalDate, val leave: Long, val arrive: Long, val toWork: Boolean, val hr: Int?) {
+    val minutes: Int get() = ((arrive - leave) / 60_000).toInt()
+}
+
+object PlaceMath {
+    const val R = 150.0
+
+    /** The stays of a day: before the first leg, between legs (stops) and after the last, up to [upto]. */
+    fun stays(d: DayTrail, zone: ZoneId, upto: Long): List<Stay> {
+        if (d.legs.isEmpty()) return emptyList()
+        val s0 = d.date.atStartOfDay(zone).toInstant().toEpochMilli()
+        val s1 = min(upto, d.date.plusDays(1).atStartOfDay(zone).toInstant().toEpochMilli())
+        val out = ArrayList<Stay>()
+        val f = d.pts[d.legs.first().from]
+        if (d.legs.first().start - s0 >= TrailMath.STOP_MS) out += Stay(f.lat, f.lon, s0, d.legs.first().start)
+        d.stops.forEach { out += Stay(it.lat, it.lon, it.from, it.to) }
+        val l = d.pts[d.legs.last().to]
+        if (s1 - d.legs.last().end >= TrailMath.STOP_MS) out += Stay(l.lat, l.lon, d.legs.last().end, s1)
+        return out
+    }
+
+    fun near(lat: Double, lon: Double, places: List<Place>, r: Double = R): Place? =
+        places.map { it to TrackMath.dist(lat, lon, it.lat, it.lon) }.filter { it.second <= r }.minByOrNull { it.second }?.first
+
+    /**
+     * D6: stays grouped by place (within 150 m of a group's first stay, longest first). Home is guessed as the group
+     * with the most time between midnight and 5:00, work as the one (not home) with the most weekday 9:00-17:00 time on
+     * 3+ days. The band's heart rate and steps while there come from its synced minutes ([hrAt], [stepsAt]).
+     */
+    fun places(stays: List<Stay>, named: List<Place>, zone: ZoneId, hrAt: (Long) -> Int?, stepsAt: (Long) -> Int?): List<PlaceSum> {
+        class G(val lat: Double, val lon: Double, val place: Place?) { val stays = ArrayList<Stay>() }
+        val groups = ArrayList<G>()
+        named.forEach { groups += G(it.lat, it.lon, it) }
+        for (s in stays.sortedByDescending { it.minutes }) {
+            val g = groups.firstOrNull { TrackMath.dist(it.lat, it.lon, s.lat, s.lon) <= R } ?: G(s.lat, s.lon, null).also { groups += it }
+            g.stays += s
+        }
+        fun overlap(s: Stay, test: (java.time.ZonedDateTime) -> Boolean): Int {
+            var n = 0
+            var t = s.from
+            while (t < s.to) {
+                if (test(Instant.ofEpochMilli(t).atZone(zone))) n++
+                t += 60_000
+            }
+            return n
+        }
+        val sums = groups.filter { it.stays.isNotEmpty() || it.place != null }.map { g ->
+            var hrSum = 0L
+            var hrN = 0
+            var steps = 0L
+            var stepN = 0
+            for (s in g.stays) {
+                var t = s.from
+                while (t < s.to) {
+                    hrAt(t)?.let { if (it > 0) { hrSum += it; hrN++ } }
+                    stepsAt(t)?.let { steps += it; stepN++ }
+                    t += 60_000
+                }
+            }
+            val night = g.stays.sumOf { s -> overlap(s) { it.hour < 5 } }
+            val work = g.stays.sumOf { s -> overlap(s) { it.dayOfWeek.value <= 5 && it.hour in 9 until 17 } }
+            PlaceSum(
+                g.lat, g.lon, g.place, g.stays.sumOf { it.minutes }, g.stays.size, night, work,
+                if (hrN >= 10) (hrSum / hrN).toInt() else null, if (stepN >= 30) (steps * 60 / stepN).toInt() else null, null,
+            )
+        }.sortedByDescending { it.minutes }
+        val home = sums.filter { it.nightMin >= 60 }.maxByOrNull { it.nightMin }
+        val workDays = { p: PlaceSum ->
+            groups.firstOrNull { it.lat == p.lat && it.lon == p.lon }?.stays?.filter { s -> Instant.ofEpochMilli(s.from).atZone(zone).dayOfWeek.value <= 5 }
+                ?.map { Instant.ofEpochMilli(it.from).atZone(zone).toLocalDate() }?.toSet()?.size ?: 0
+        }
+        val work = sums.filter { it !== home && it.workMin >= 120 && workDays(it) >= 3 }.maxByOrNull { it.workMin }
+        return sums.map { s -> if (s.place == null) s.copy(guess = if (s === home) PlaceKind.HOME else if (s === work) PlaceKind.WORK else null) else s }
+    }
+
+    /** D7: each move from home to work or back on a day: door to door, with the heart rate on the way. */
+    fun commutes(days: List<DayTrail>, places: List<Place>, zone: ZoneId, now: Long): List<Commute> {
+        val home = places.firstOrNull { it.kind == PlaceKind.HOME } ?: return emptyList()
+        val work = places.firstOrNull { it.kind == PlaceKind.WORK } ?: return emptyList()
+        val out = ArrayList<Commute>()
+        for (d in days) {
+            val st = stays(d, zone, now).map { it to near(it.lat, it.lon, listOf(home, work)) }
+            for ((a, b) in st.zipWithNext()) {
+                val pa = a.second ?: continue
+                val pb = b.second ?: continue
+                if (pa == pb) continue
+                val way = d.pts.filter { it.t in a.first.to..b.first.from }
+                val bpm = way.mapNotNull { it.bpm }
+                out += Commute(d.date, a.first.to, b.first.from, pb.kind == PlaceKind.WORK, if (bpm.size >= 10) bpm.average().roundToInt() else null)
+            }
+        }
+        return out
+    }
+
+    /**
+     * D23: minutes after arriving until the band's heart rate settles: 3 minutes in a row at or under [rest] + 10, within
+     * an hour. Null when it never does or the minutes are missing.
+     */
+    fun settle(arrive: Long, rest: Int, hrAt: (Long) -> Int?): Int? {
+        var run = 0
+        var seen = 0
+        for (k in 0 until 60) {
+            val v = hrAt(arrive + k * 60_000L)?.takeIf { it > 0 }
+            if (v == null) { run = 0; continue }
+            seen++
+            if (v <= rest + 10) run++ else run = 0
+            if (run == 3) return k - 2
+        }
+        return null
+    }
+}
+
+// ---------------------------------------------------------------- D5 heart map, D20 fog of war
+
+data class HeatCell(val lat: Double, val lon: Double, val bpm: Double, val n: Int)
+
+object Grid {
+    /** A cell id of about [m] metres around ([lat], [lon]). */
+    fun cell(lat: Double, lon: Double, m: Double): Long {
+        val dy = m / 111_320.0
+        val dx = m / (111_320.0 * cos(Math.toRadians(lat)).coerceAtLeast(0.01))
+        val y = floor(lat / dy).toLong()
+        val x = floor(lon / dx).toLong()
+        return (y shl 32) xor (x and 0xFFFFFFFFL)
+    }
+
+    /** D5: the band's heart rate per 200 m cell (trail fixes and the minutes at the stays), 10+ readings a cell. */
+    fun heat(pts: List<Pt>, stays: List<Stay>, hrAt: (Long) -> Int?, m: Double = 200.0): List<HeatCell> {
+        class A { var lat = 0.0; var lon = 0.0; var sum = 0.0; var n = 0 }
+        val map = HashMap<Long, A>()
+        fun add(lat: Double, lon: Double, bpm: Int) {
+            val a = map.getOrPut(cell(lat, lon, m)) { A() }
+            a.lat += lat; a.lon += lon; a.sum += bpm; a.n++
+        }
+        // one fix a minute at most per cell from the trail, so a slow walk does not outweigh the rest
+        var lastT = Long.MIN_VALUE / 2
+        for (p in pts) { val b = p.bpm ?: continue; if (p.t - lastT >= 60_000) { add(p.lat, p.lon, b); lastT = p.t } }
+        for (s in stays) {
+            var t = s.from
+            while (t < s.to) { hrAt(t)?.takeIf { it > 0 }?.let { add(s.lat, s.lon, it) }; t += 60_000 }
+        }
+        return map.values.filter { it.n >= 10 }.map { HeatCell(it.lat / it.n, it.lon / it.n, it.sum / it.n, it.n) }
+    }
+
+    /** D20: cells of about 25 m walked within [radius] of a centre, and the share of the area they cover. */
+    fun fog(pts: List<Pt>, cLat: Double, cLon: Double, radius: Double = 2_000.0, m: Double = 25.0): Pair<Set<Long>, Double> {
+        val lit = HashSet<Long>()
+        var last: Pt? = null
+        for (p in pts) {
+            val l = last
+            last = p
+            if (TrackMath.dist(cLat, cLon, p.lat, p.lon) > radius) continue
+            lit += cell(p.lat, p.lon, m)
+            // fill between fixes a few seconds apart so a street lights up whole
+            if (l != null && p.t - l.t <= 30_000) {
+                val d = TrackMath.dist(l, p)
+                val n = (d / (m / 2)).toInt().coerceAtMost(40)
+                for (k in 1 until n) { val f = k.toDouble() / n; lit += cell(l.lat + (p.lat - l.lat) * f, l.lon + (p.lon - l.lon) * f, m) }
+            }
+        }
+        val total = PI * radius * radius / (m * m)
+        return lit to min(1.0, lit.size / total)
+    }
+}
+
+// ---------------------------------------------------------------- D8 satellites
+
+data class Sat(val con: Int, val svid: Int, val az: Float, val el: Float, val cn0: Float, val used: Boolean)
+
+object Sky {
+    /** GnssStatus constellation types: 1 GPS, 2 SBAS, 3 GLONASS, 4 QZSS, 5 BeiDou, 6 Galileo, 7 NavIC (IRNSS). */
+    fun name(con: Int) = when (con) {
+        1 -> "GPS"; 2 -> "SBAS"; 3 -> "GLONASS"; 4 -> "QZSS"; 5 -> "BeiDou"; 6 -> "Galileo"; 7 -> "NavIC"; else -> "Other"
+    }
+
+    fun counts(sats: List<Sat>): List<Triple<String, Int, Int>> =
+        sats.groupBy { it.con }.map { (c, s) -> Triple(name(c), s.size, s.count { it.used }) }.sortedByDescending { it.second }
+}
+
+// ---------------------------------------------------------------- D9 workouts that start themselves
+
+object AutoWorkout {
+    /** D9: a leg on foot or by bike of 5+ minutes at walking speed or more (1 m/s average) is a workout. */
+    fun of(d: DayTrail): List<Leg> = d.legs.filter { it.mode in setOf(Doing.WALK, Doing.RUN, Doing.BIKE) && it.secs >= 300 && it.metres / it.secs >= 1.0 }
+}
+
+// ---------------------------------------------------------------- D12 height, D22 slope-adjusted pace
+
+object Height {
+    /** Barometric height (m) from pressure (hPa), standard atmosphere: only its changes are used. */
+    fun baro(hpa: Float): Double = 44_330.0 * (1 - (hpa / 1013.25).pow(1 / 5.255))
+
+    /**
+     * D12: height along the route (km, m). With the pressure sensor: its changes, set to the GPS height on average
+     * (GPS height alone wanders by 10+ m); without: GPS height, median of 5 then averaged over 9.
+     */
+    fun profile(pts: List<Pt>, hpa: List<Pair<Long, Float>>): List<Pair<Double, Double>> {
+        if (pts.size < 2) return emptyList()
+        val dist = DoubleArray(pts.size)
+        for (i in 1 until pts.size) dist[i] = dist[i - 1] + TrackMath.dist(pts[i - 1], pts[i])
+        val p = hpa.sortedBy { it.first }
+        fun hpaAt(t: Long): Float? {
+            if (p.isEmpty()) return null
+            var lo = 0
+            var hi = p.size - 1
+            while (lo < hi) { val mid = (lo + hi) / 2; if (p[mid].first < t) lo = mid + 1 else hi = mid }
+            return p[lo].takeIf { abs(it.first - t) <= 30_000 }?.second
+        }
+        val baro = pts.map { hpaAt(it.t)?.let(::baro) }
+        if (baro.count { it != null } >= pts.size / 2) {
+            val both = pts.indices.filter { baro[it] != null && pts[it].alt != null }
+            val off = if (both.isNotEmpty()) both.map { pts[it].alt!! - baro[it]!! }.sorted()[both.size / 2] else 0.0
+            return pts.indices.filter { baro[it] != null }.map { dist[it] / 1000 to baro[it]!! + off }
+        }
+        val idx = pts.indices.filter { pts[it].alt != null }
+        if (idx.size < 5) return emptyList()
+        val raw = idx.map { pts[it].alt!! }
+        val med = raw.indices.map { i -> raw.subList(max(0, i - 2), min(raw.size, i + 3)).sorted().let { it[it.size / 2] } }
+        val avg = med.indices.map { i -> med.subList(max(0, i - 4), min(med.size, i + 5)).average() }
+        return idx.indices.map { dist[idx[it]] / 1000 to avg[it] }
+    }
+
+    /** Metres climbed: a rise counts once it passes 3 m over the last low, so leftover wobble adds nothing. */
+    fun climb(prof: List<Pair<Double, Double>>): Double {
+        var ref = prof.firstOrNull()?.second ?: return 0.0
+        var up = 0.0
+        for ((_, h) in prof) {
+            if (h > ref + 3) { up += h - ref; ref = h } else if (h < ref - 3) ref = h
+        }
+        return up
+    }
+
+    /**
+     * D22: the energy cost of running on a grade (J/kg/m), from the published fit of Minetti and others (2002):
+     * 155.4i^5 - 30.4i^4 - 43.3i^3 + 46.3i^2 + 19.5i + 3.6, grade i as a fraction, kept within -45 to +45 %.
+     */
+    fun cost(i: Double): Double {
+        val g = i.coerceIn(-0.45, 0.45)
+        return 155.4 * g.pow(5) - 30.4 * g.pow(4) - 43.3 * g.pow(3) + 46.3 * g * g + 19.5 * g + 3.6
+    }
+
+    /** D22: pace (s per km) as if flat: each 100 m piece's time divided by its cost against the flat cost. */
+    fun flatPace(pts: List<Pt>, prof: List<Pair<Double, Double>> = profile(pts, emptyList())): Double? {
+        if (pts.size < 2 || prof.size < 2) return null
+        val dist = DoubleArray(pts.size)
+        for (i in 1 until pts.size) dist[i] = dist[i - 1] + TrackMath.dist(pts[i - 1], pts[i])
+        fun altAt(km: Double): Double {
+            val j = prof.indexOfFirst { it.first >= km }
+            return when {
+                j <= 0 -> prof.first().second
+                else -> { val (a, b) = prof[j - 1] to prof[j]; if (b.first - a.first < 1e-9) b.second else a.second + (b.second - a.second) * (km - a.first) / (b.first - a.first) }
+            }
+        }
+        var flatSecs = 0.0
+        var metres = 0.0
+        var i0 = 0
+        for (i in 1 until pts.size) {
+            if (dist[i] - dist[i0] < 100 && i < pts.size - 1) continue
+            val d = dist[i] - dist[i0]
+            val dt = (pts[i].t - pts[i0].t) / 1000.0
+            if (d > 20 && dt > 0 && pts[i].t - pts[i0].t < TrailMath.GAP_MS) {
+                val grade = (altAt(dist[i] / 1000) - altAt(dist[i0] / 1000)) / d
+                flatSecs += dt * cost(0.0) / cost(grade)
+                metres += d
+            }
+            i0 = i
+        }
+        return if (metres >= 200) flatSecs / metres * 1000 else null
+    }
+}
+
+// ---------------------------------------------------------------- D13 daylight
+
+object Sun {
+    /**
+     * D13: sunrise and sunset (epoch ms) at a place on a date, the NOAA approximation (within a minute or two away from
+     * the poles). Null when the sun does not rise or set that day.
+     */
+    fun times(date: LocalDate, lat: Double, lon: Double, zone: ZoneId): Pair<Long, Long>? {
+        val n = date.dayOfYear
+        val gamma = 2 * PI / 365 * (n - 1 + 0.5)
+        val eqTime = 229.18 * (0.000075 + 0.001868 * cos(gamma) - 0.032077 * sin(gamma) - 0.014615 * cos(2 * gamma) - 0.040849 * sin(2 * gamma))
+        val decl = 0.006918 - 0.399912 * cos(gamma) + 0.070257 * sin(gamma) - 0.006758 * cos(2 * gamma) + 0.000907 * sin(2 * gamma) - 0.002697 * cos(3 * gamma) + 0.00148 * sin(3 * gamma)
+        val phi = Math.toRadians(lat)
+        val c = cos(Math.toRadians(90.833)) / (cos(phi) * cos(decl)) - tan(phi) * tan(decl)
+        if (c < -1 || c > 1) return null
+        val ha = Math.toDegrees(acos(c))
+        val noonUtcMin = 720 - 4 * lon - eqTime
+        val mid = date.atStartOfDay(java.time.ZoneOffset.UTC).toInstant().toEpochMilli()
+        val rise = mid + ((noonUtcMin - 4 * ha) * 60_000).toLong()
+        val set = mid + ((noonUtcMin + 4 * ha) * 60_000).toLong()
+        return rise to set
+    }
+
+    /** D13: minutes on foot or by bike between sunrise and sunset (outdoors in daylight; a vehicle does not count). */
+    fun outdoorMinutes(d: DayTrail, rise: Long, set: Long): Int = d.legs.filter { it.mode != Doing.VEHICLE }.sumOf { l ->
+        max(0L, min(l.end, set) - max(l.start, rise)) / 60_000
+    }.toInt()
+}
+
+// ---------------------------------------------------------------- D14 weather
+
+/** D14: one reading for a place (rounded to about 1 km): temperature, humidity, UV and the air quality index (US AQI). */
+data class Wx(val t: Long, val tempC: Double?, val humidity: Double?, val uv: Double?, val aqi: Double?, val tMax: Double?) {
+    fun line() = listOf(t, tempC ?: "", humidity ?: "", uv ?: "", aqi ?: "", tMax ?: "").joinToString(",")
+
+    companion object {
+        fun parse(s: String): Wx? {
+            val p = s.trim().split(',')
+            if (p.size < 6) return null
+            return p[0].toLongOrNull()?.let { Wx(it, p[1].toDoubleOrNull(), p[2].toDoubleOrNull(), p[3].toDoubleOrNull(), p[4].toDoubleOrNull(), p[5].toDoubleOrNull()) }
+        }
+    }
+}
+
+object Weather {
+    /** The place sent to the free service: rounded to 2 decimals (about 1 km). */
+    fun round(v: Double) = String.format(Locale.US, "%.2f", v)
+
+    fun url(lat: Double, lon: Double) =
+        "https://api.open-meteo.com/v1/forecast?latitude=${round(lat)}&longitude=${round(lon)}&current=temperature_2m,relative_humidity_2m,uv_index&daily=temperature_2m_max&forecast_days=1&timezone=auto"
+
+    fun airUrl(lat: Double, lon: Double) =
+        "https://air-quality-api.open-meteo.com/v1/air-quality?latitude=${round(lat)}&longitude=${round(lon)}&current=us_aqi"
+
+    /** The number after "[key]": inside the block named [block] of a JSON reply (no JSON library needed). */
+    fun num(json: String, block: String, key: String): Double? {
+        val b = Regex("\"$block\"\\s*:\\s*\\{([^}]*)\\}").find(json)?.groupValues?.get(1) ?: return null
+        val v = Regex("\"$key\"\\s*:\\s*\\[?\\s*(-?[0-9.]+)").find(b)?.groupValues?.get(1) ?: return null
+        return v.toDoubleOrNull()
+    }
+
+    fun parse(t: Long, forecast: String?, air: String?): Wx? {
+        val w = Wx(
+            t, forecast?.let { num(it, "current", "temperature_2m") }, forecast?.let { num(it, "current", "relative_humidity_2m") },
+            forecast?.let { num(it, "current", "uv_index") }, air?.let { num(it, "current", "us_aqi") }, forecast?.let { num(it, "daily", "temperature_2m_max") },
+        )
+        return if (w.tempC == null && w.aqi == null) null else w
+    }
+}
+
+// ---------------------------------------------------------------- D18 ghost, D19 segments, D25 turn-around
+
+object Ghost {
+    private fun cum(pts: List<Pt>): DoubleArray {
+        val d = DoubleArray(pts.size)
+        for (i in 1 until pts.size) d[i] = d[i - 1] + TrackMath.dist(pts[i - 1], pts[i])
+        return d
+    }
+
+    /** Seconds the old route took to cover [metres] (interpolated); null past its end. */
+    fun timeAt(old: List<Pt>, metres: Double): Double? {
+        if (old.size < 2) return null
+        val d = cum(old)
+        if (metres > d.last()) return null
+        val j = d.indexOfFirst { it >= metres }.coerceAtLeast(1)
+        val f = if (d[j] - d[j - 1] > 1e-9) (metres - d[j - 1]) / (d[j] - d[j - 1]) else 1.0
+        return ((old[j - 1].t + (old[j].t - old[j - 1].t) * f) - old[0].t) / 1000.0
+    }
+
+    fun bpmAt(old: List<Pt>, metres: Double): Int? {
+        val d = cum(old)
+        val j = d.indexOfFirst { it >= metres }
+        return if (j < 0) null else old.subList(max(0, j - 3), min(old.size, j + 4)).mapNotNull { it.bpm }.takeIf { it.isNotEmpty() }?.average()?.roundToInt()
+    }
+
+    /** D18: seconds ahead of the ghost (negative = behind) and the heart-rate gap at the same spot (now minus then). */
+    fun compare(old: List<Pt>, nowMetres: Double, nowSecs: Double, nowBpm: Int?): Pair<Int, Int?>? {
+        val then = timeAt(old, nowMetres) ?: return null
+        return (then - nowSecs).roundToInt() to bpmAt(old, nowMetres)?.let { b -> nowBpm?.let { it - b } }
+    }
+}
+
+/** D19: a stretch you repeat: from cell to cell, its length and each pass (start, seconds). */
+data class Segment(val aLat: Double, val aLon: Double, val bLat: Double, val bLon: Double, val metres: Double, val passes: List<Pair<Long, Int>>) {
+    val best: Int get() = passes.minOf { it.second }
+    val last: Pair<Long, Int> get() = passes.maxBy { it.first }
+    val newBest: Boolean get() = passes.size >= 2 && last.second == best && passes.count { it.second == best } == 1
+}
+
+object Segments {
+    private class Hit(val run: Int, val t0: Long, val secs: Int, val metres: Double, val a: Pt, val b: Pt)
+
+    /**
+     * D19: points every 50 m along each leg on foot or by bike; a stretch is a pair of 75 m cells passed in that order,
+     * 400 m to 3 km apart along the way. Pairs passed in 2+ different legs at a similar length (within 15 %) are
+     * segments; the longest that do not share an end with a longer one are kept (5 at most).
+     */
+    fun find(runs: List<List<Pt>>, cellM: Double = 75.0): List<Segment> {
+        val hits = HashMap<Long, ArrayList<Hit>>()
+        runs.forEachIndexed { r, pts ->
+            if (pts.size < 2) return@forEachIndexed
+            val samp = ArrayList<Pair<Pt, Double>>()
+            var acc = 0.0
+            samp += pts[0] to 0.0
+            var lastD = 0.0
+            for (i in 1 until pts.size) {
+                acc += TrackMath.dist(pts[i - 1], pts[i])
+                if (acc - lastD >= 50) { samp += pts[i] to acc; lastD = acc }
+            }
+            val cells = samp.map { Grid.cell(it.first.lat, it.first.lon, cellM) }
+            val seen = HashSet<Long>()
+            for (i in samp.indices) for (j in i + 1 until samp.size) {
+                val d = samp[j].second - samp[i].second
+                if (d < 400) continue
+                if (d > 3000) break
+                val key = cells[i] * 31 + cells[j]
+                if (!seen.add(key)) continue
+                hits.getOrPut(key) { ArrayList() } += Hit(r, samp[i].first.t, ((samp[j].first.t - samp[i].first.t) / 1000).toInt(), d, samp[i].first, samp[j].first)
+            }
+        }
+        val cands = hits.values.mapNotNull { hs ->
+            if (hs.map { it.run }.toSet().size < 2) return@mapNotNull null
+            val med = hs.map { it.metres }.sorted()[hs.size / 2]
+            val ok = hs.filter { abs(it.metres - med) <= med * 0.15 && it.secs > 0 }
+            if (ok.map { it.run }.toSet().size < 2) null else ok
+        }.sortedWith(compareByDescending<List<Hit>> { it.size }.thenByDescending { it.first().metres })
+        val out = ArrayList<Segment>()
+        for (c in cands) {
+            val a = c.first().a
+            val b = c.first().b
+            if (out.any { TrackMath.dist(it.aLat, it.aLon, a.lat, a.lon) < 300 || TrackMath.dist(it.bLat, it.bLon, b.lat, b.lon) < 300 }) continue
+            out += Segment(a.lat, a.lon, b.lat, b.lon, c.map { it.metres }.average(), c.groupBy { it.run }.map { (_, h) -> h.minBy { it.secs }.let { it.t0 to it.secs } })
+            if (out.size == 5) break
+        }
+        return out
+    }
+}
+
+/** D25: out and back by time (minutes) or distance (metres): the half-way point and the way home. */
+data class TurnCfg(val on: Boolean = false, val byTime: Boolean = true, val minutes: Int = 30, val metres: Int = 3_000) {
+    fun line() = "${if (on) 1 else 0},${if (byTime) 1 else 0},$minutes,$metres"
+
+    companion object {
+        fun parse(s: String?): TurnCfg {
+            val p = s?.split(',') ?: return TurnCfg()
+            return TurnCfg(p[0] == "1", p.getOrNull(1) != "0", p.getOrNull(2)?.toIntOrNull()?.coerceIn(4, 600) ?: 30, p.getOrNull(3)?.toIntOrNull()?.coerceIn(400, 100_000) ?: 3_000)
+        }
+    }
+}
+
+object Turn {
+    fun half(cfg: TurnCfg, secs: Long, metres: Double): Boolean = cfg.on && if (cfg.byTime) secs >= cfg.minutes * 30L else metres >= cfg.metres / 2.0
+
+    /** Compass bearing (degrees) from one point to another. */
+    fun bearing(aLat: Double, aLon: Double, bLat: Double, bLon: Double): Double {
+        val p1 = Math.toRadians(aLat)
+        val p2 = Math.toRadians(bLat)
+        val dl = Math.toRadians(bLon - aLon)
+        val y = sin(dl) * cos(p2)
+        val x = cos(p1) * sin(p2) - sin(p1) * cos(p2) * cos(dl)
+        return (Math.toDegrees(atan2(y, x)) + 360) % 360
+    }
+
+    /** The arrow home, turned against the way you are heading (degrees, 0 = straight on). */
+    fun arrow(pts: List<Pt>): Double? {
+        if (pts.size < 2) return null
+        val here = pts.last()
+        val back = pts.lastOrNull { TrackMath.dist(it, here) >= 20 } ?: return null
+        val heading = bearing(back.lat, back.lon, here.lat, here.lon)
+        val home = bearing(here.lat, here.lon, pts[0].lat, pts[0].lon)
+        return ((home - heading) + 360) % 360
+    }
+}
+
+// ---------------------------------------------------------------- D21 safety check-in
+
+data class SafetyCfg(val on: Boolean = false, val minutes: Int = 10, val number: String = "") {
+    fun line() = "${if (on) 1 else 0},$minutes,${number.filter { it.isDigit() || it == '+' }}"
+
+    companion object {
+        fun parse(s: String?): SafetyCfg {
+            val p = s?.split(',') ?: return SafetyCfg()
+            return SafetyCfg(p[0] == "1", p.getOrNull(1)?.toIntOrNull()?.coerceIn(2, 120) ?: 10, p.getOrNull(2).orEmpty())
+        }
+    }
+}
+
+object Safety {
+    const val COUNTDOWN_S = 60
+
+    enum class Step { NONE, ASK, SEND }
+
+    /**
+     * D21 during a recorded outing: not moving for the chosen minutes asks "OK?"; with no answer for 60 s, one text
+     * goes to the one number (once per outing). [askedAt] = when the question went up (0 = not asked).
+     */
+    fun step(cfg: SafetyCfg, recording: Boolean, stillSince: Long?, now: Long, askedAt: Long, sent: Boolean): Step = when {
+        !cfg.on || !recording || cfg.number.count { it.isDigit() } < 6 || sent -> Step.NONE
+        askedAt > 0 && now - askedAt >= COUNTDOWN_S * 1000L -> Step.SEND
+        askedAt == 0L && stillSince != null && now - stillSince >= cfg.minutes * 60_000L -> Step.ASK
+        else -> Step.NONE
+    }
+
+    fun text(lat: Double?, lon: Double?): String =
+        "Air Live safety check: no answer after a stop on a recorded outing." + if (lat != null && lon != null) String.format(Locale.US, " Last place: https://maps.google.com/?q=%.5f,%.5f", lat, lon) else ""
+}
+
+/** A date's file name and back. */
+internal fun dayKey(d: LocalDate) = d.toString()
+internal val WEEKDAYS = setOf(DayOfWeek.MONDAY, DayOfWeek.TUESDAY, DayOfWeek.WEDNESDAY, DayOfWeek.THURSDAY, DayOfWeek.FRIDAY)
+internal fun pearson(xs: List<Double>, ys: List<Double>): Double? {
+    if (xs.size < 5 || xs.size != ys.size) return null
+    val mx = xs.average()
+    val my = ys.average()
+    var sxy = 0.0
+    var sxx = 0.0
+    var syy = 0.0
+    for (i in xs.indices) { sxy += (xs[i] - mx) * (ys[i] - my); sxx += (xs[i] - mx).pow(2); syy += (ys[i] - my).pow(2) }
+    return if (sxx <= 0 || syy <= 0) null else sxy / sqrt(sxx * syy)
+}

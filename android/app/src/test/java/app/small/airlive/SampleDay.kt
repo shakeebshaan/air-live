@@ -1,19 +1,11 @@
 package app.small.airlive
 
-import androidx.compose.runtime.CompositionLocalProvider
-import androidx.compose.runtime.mutableFloatStateOf
-import androidx.compose.runtime.mutableStateOf
-import androidx.compose.runtime.remember
-import androidx.compose.ui.geometry.Offset
-import app.cash.paparazzi.DeviceConfig
-import app.cash.paparazzi.Paparazzi
-import org.junit.Rule
-import org.junit.Test
 import java.time.Instant
 import java.time.LocalDate
 import java.time.ZoneId
 import java.util.UUID
 import kotlin.math.cos
+import kotlin.math.floor
 import kotlin.math.roundToInt
 import kotlin.math.sin
 
@@ -96,73 +88,10 @@ object Sample {
     val live = UiState(
         status = "Live from Google Fitbit Air", device = "Google Fitbit Air", connected = true, bpm = hist.last(), contact = true,
         hrHistory = hist, hrPackets = 2417, band = band, batteryPct = 71, hc = HcState.READY, history = history,
-        lat = 46.5012, lon = 9.5034, accuracyM = 5f, fixAgeS = 0, locationSource = "GPS",
+        lat = 46.5, lon = 9.5, accuracyM = 5f, fixAgeS = 0, locationSource = "GPS",
     )
 }
 
-/**
- * Renders the real screens with the sample day (no phone, no band), with every effect frozen at one moment. Since 3.0
- * the pager has seven pages: LIVE 0, MOVE 1, MAP 2, DAY 3, SLEEP 4, TRENDS 5, DATA 6. The 2.0 renders keep 2.0's sample
- * (no age: plain bpm bands); the 3.0 ones use [Sample3]'s made-up run.
- */
-class AirShotsTest {
-    @get:Rule
-    val paparazzi = Paparazzi(deviceConfig = DeviceConfig.PIXEL_5, useDeviceResolution = true)
+/** The fractional part (the made-up noise of the samples). */
 
-    private val noop = object : Actions {
-        override fun scan() {}
-        override fun connect(f: Found) {}
-        override fun disconnect() {}
-        override fun toggleRecord() {}
-        override fun share() {}
-        override fun openMap() {}
-        override fun allowHistory() {}
-        override fun refreshHistory() {}
-    }
-
-    private fun shot(page: Int, s: UiState = Sample.live, t: Float = 3.4f, name: String? = null, gravity: Float = 0.25f) = paparazzi.snapshot(name) {
-        CompositionLocalProvider(
-            LocalFxTime provides t, LocalTilt provides remember { mutableStateOf(Offset(5f, -4f)) },
-            LocalGravity provides remember { mutableFloatStateOf(gravity) }, LocalMotion provides remember { Sample3.motion(t) },
-        ) { AirApp(s, noop, page) }
-    }
-
-    // 2.0's pages, still there
-    @Test fun live() = shot(0)
-    @Test fun day() = shot(3)
-    @Test fun sleep() = shot(4)
-    @Test fun trends() = shot(5)
-    @Test fun data() = shot(6)
-    @Test fun searching() = shot(0, UiState(scanning = true, hc = HcState.READY, history = Sample.history), 1.1f)
-    @Test fun noHistory() = shot(3, Sample.live.copy(history = null, hc = HcState.ASK))
-
-    // 3.0: zones, MOVE, MAP, liquid rings, recording
-    @Test fun live3() = shot(0, Sample3.ui)
-    @Test fun move() = shot(1, Sample3.ui)
-    @Test fun map() = shot(2, Sample3.ui)
-    @Test fun mapRecording() = shot(2, Sample3.recording, 5f)
-    @Test fun day3() = shot(3, Sample3.ui, 2.2f)
-    @Test fun trends3() = shot(5, Sample3.ui)
-
-    /**
-     * Frames for the 3.0 demo clip (AIR_FRAMES=1 only), 15 a second: LIVE 3 s, MOVE 3 s, MAP 3.4 s (the trail draws in),
-     * DAY 2.6 s (the liquid sloshes as the phone tips). Sounds are laid on afterwards from the app's own WAVs.
-     */
-    @Test fun frames() {
-        if (System.getenv("AIR_FRAMES") != "1") return
-        var n = 0
-        for ((page, secs) in listOf(0 to 3.0f, 1 to 3.0f, 2 to 3.4f, 3 to 2.6f)) {
-            for (f in 0 until (secs * 15).toInt()) {
-                val t = f / 15f
-                paparazzi.snapshot(name = "f%03d".format(n++)) {
-                    CompositionLocalProvider(
-                        LocalFxTime provides t,
-                        LocalTilt provides remember(t) { mutableStateOf(Offset(7f * sin(t * 1.3f), 5f * cos(t * 0.9f))) },
-                        LocalGravity provides remember(t) { mutableFloatStateOf(0.45f * sin(t * 1.6f)) },
-                        LocalMotion provides remember(t) { Sample3.motion(t + 2f) },
-                    ) { AirApp(if (page == 2) Sample3.recording else Sample3.ui, noop, page) }
-                }
-            }
-        }
-    }
-}
+internal fun fract(x: Float) = x - floor(x)

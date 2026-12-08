@@ -59,12 +59,43 @@
     <uses-permission android:name="android.permission.health.READ_MINDFULNESS" />
     <uses-permission android:name="android.permission.health.READ_SPEED" />
     <uses-permission android:name="android.permission.health.READ_POWER" />
+    <!-- 3.1 F23 / F35: days older than 30 before the first grant; asked only from the year grid or On this day -->
+    <uses-permission android:name="android.permission.health.READ_HEALTH_DATA_HISTORY" />
+
+    <!-- 3.2 L1: the band's steps read with Air Live closed, only after the Health Connect "background" grant -->
+    <uses-permission android:name="android.permission.health.READ_HEALTH_DATA_IN_BACKGROUND" />
+    <!-- 3.2 L1, L3, L8, L9: the nudges' one inexact alarm comes back after a restart -->
+    <uses-permission android:name="android.permission.RECEIVE_BOOT_COMPLETED" />
+
+    <!-- 3.2 D26: the day's trail starts by itself with Air Live closed only with "Allow all the time" (asked on its card) -->
+    <uses-permission android:name="android.permission.ACCESS_BACKGROUND_LOCATION" />
+    <!-- 3.2 D21: the safety check-in's one text to one chosen number, only after an unanswered "OK?" on a recorded outing -->
+    <uses-permission android:name="android.permission.SEND_SMS" />
+    <!-- 3.2 E4, E18: meeting times and titles (stay on the phone) -->
+    <uses-permission android:name="android.permission.READ_CALENDAR" />
+    <!-- 3.2 E5: whether a call is on (never the number) -->
+    <uses-permission android:name="android.permission.READ_PHONE_STATE" />
+    <!-- 3.2 E8, E9: a loudness number from the microphone; no sound is kept -->
+    <uses-permission android:name="android.permission.RECORD_AUDIO" />
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MICROPHONE" />
+    <!-- 4.0 Setup: Android's one-tap "Let app always run in background?" dialog for the day's trail and the reminders
+         (asked only from its Setup step or its card) -->
+    <uses-permission android:name="android.permission.REQUEST_IGNORE_BATTERY_OPTIMIZATIONS" />
+    <!-- 3.2 E1-E3, E15: app and screen times (Settings > Usage access, granted by hand) -->
+    <uses-permission android:name="android.permission.PACKAGE_USAGE_STATS" tools:ignore="ProtectedPermissions" />
 
     <uses-feature android:name="android.hardware.bluetooth_le" android:required="true" />
+    <uses-feature android:name="android.hardware.telephony" android:required="false" />
+    <uses-feature android:name="android.hardware.microphone" android:required="false" />
 
     <!-- Health Connect app on Android 13 and older -->
     <queries>
         <package android:name="com.google.android.apps.healthdata" />
+        <!-- 3.2 E3: names of launcher apps for "heart by app" -->
+        <intent>
+            <action android:name="android.intent.action.MAIN" />
+            <category android:name="android.intent.category.LAUNCHER" />
+        </intent>
     </queries>
 
     <application
@@ -78,7 +109,7 @@
             android:name=".MainActivity"
             android:exported="true"
             android:screenOrientation="portrait"
-            android:configChanges="orientation|screenSize|screenLayout|keyboardHidden">
+            android:configChanges="orientation|screenSize|screenLayout|keyboardHidden|uiMode">
             <intent-filter>
                 <action android:name="android.intent.action.MAIN" />
                 <category android:name="android.intent.category.LAUNCHER" />
@@ -111,6 +142,63 @@
         <receiver
             android:name=".DoingReceiver"
             android:exported="false" />
+        <!-- 3.2: the nudges' alarm (still alert, circuit hour, meals, eating window, the calm before a meeting) -->
+        <receiver
+            android:name=".NudgeReceiver"
+            android:exported="false" />
+        <receiver
+            android:name=".BootReceiver"
+            android:exported="false">
+            <intent-filter>
+                <action android:name="android.intent.action.BOOT_COMPLETED" />
+                <action android:name="android.intent.action.MY_PACKAGE_REPLACED" />
+            </intent-filter>
+        </receiver>
+        <!-- 3.2 D26: GPS for the day's trail, only while moving -->
+        <service
+            android:name=".TrailService"
+            android:exported="false"
+            android:foregroundServiceType="location" />
+        <!-- 3.4 M1: the read-back of older months, carried on by Android while the app is closed (Health Connect's background read) -->
+        <service
+            android:name=".FillJob"
+            android:exported="false"
+            android:permission="android.permission.BIND_JOB_SERVICE" />
+        <!-- 3.2 E9: the bedroom check, started by a tap at bedtime -->
+        <service
+            android:name=".BedroomService"
+            android:exported="false"
+            android:foregroundServiceType="microphone" />
+        <!-- 4.0: no notification listener (Play Protect blocks a sideloaded APK that declares one): E6 notification counts and
+             E7 the song playing are off (Flags.NOTIFICATION_ACCESS); E13 Do Not Disturb reads the system's own filter. Never add a
+             notification listener, SMS read or an accessibility service. -->
+        <!-- 3.2 E5, E12, E14: broadcasts Android still delivers to a closed app; each only writes a time -->
+        <receiver
+            android:name=".CallReceiver"
+            android:exported="true"
+            android:permission="android.permission.READ_PRIVILEGED_PHONE_STATE"
+            tools:ignore="ProtectedPermissions">
+            <intent-filter>
+                <action android:name="android.intent.action.PHONE_STATE" />
+            </intent-filter>
+        </receiver>
+        <receiver
+            android:name=".ZoneReceiver"
+            android:exported="true">
+            <intent-filter>
+                <action android:name="android.intent.action.TIMEZONE_CHANGED" />
+            </intent-filter>
+        </receiver>
+        <receiver
+            android:name=".HeadsetReceiver"
+            android:exported="true"
+            android:permission="android.permission.BLUETOOTH_PRIVILEGED"
+            tools:ignore="ProtectedPermissions">
+            <intent-filter>
+                <action android:name="android.bluetooth.a2dp.profile.action.CONNECTION_STATE_CHANGED" />
+                <action android:name="android.bluetooth.headset.profile.action.CONNECTION_STATE_CHANGED" />
+            </intent-filter>
+        </receiver>
         <provider
             android:name="androidx.core.content.FileProvider"
             android:authorities="app.small.airlive.files"

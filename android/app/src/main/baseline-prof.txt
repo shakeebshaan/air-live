@@ -1,0 +1,35 @@
+# Air Live 3.4 (M7): the app's own startup and page code, compiled ahead of time when the app is installed.
+# Written by hand: a baseline profile is normally recorded on a device or an accelerated emulator, and the build
+# machine has neither. The libraries' own profiles (Compose, Activity, Health Connect) are merged in by the build.
+HSPLapp/small/airlive/MainActivity;->**(**)**
+HSPLapp/small/airlive/Engine;->**(**)**
+HSPLapp/small/airlive/AirKt;->**(**)**
+HSPLapp/small/airlive/MonoKt;->**(**)**
+HSPLapp/small/airlive/MonoObjectsKt;->**(**)**
+HSPLapp/small/airlive/PipesKt;->**(**)**
+HSPLapp/small/airlive/DrumKt;->**(**)**
+HSPLapp/small/airlive/GlassHeartKt;->**(**)**
+HSPLapp/small/airlive/PagesMonoKt;->**(**)**
+HSPLapp/small/airlive/FxKt;->**(**)**
+HSPLapp/small/airlive/Fx3Kt;->**(**)**
+HSPLapp/small/airlive/Fx31Kt;->**(**)**
+HSPLapp/small/airlive/UiKt;->**(**)**
+HSPLapp/small/airlive/UiState;->**(**)**
+HSPLapp/small/airlive/Archive;->**(**)**
+HSPLapp/small/airlive/Insights;->**(**)**
+HSPLapp/small/airlive/HistCtl;->**(**)**
+HSPLapp/small/airlive/PagesHistoryKt;->**(**)**
+HPLapp/small/airlive/Pages3Kt;->**(**)**
+HPLapp/small/airlive/Pages31Kt;->**(**)**
+HPLapp/small/airlive/PagesBurnKt;->**(**)**
+HPLapp/small/airlive/PagesPlacesKt;->**(**)**
+HPLapp/small/airlive/PagesPhoneKt;->**(**)**
+Lapp/small/airlive/MainActivity;
+Lapp/small/airlive/Engine;
+Lapp/small/airlive/AirKt;
+Lapp/small/airlive/MonoKt;
+Lapp/small/airlive/PipesKt;
+Lapp/small/airlive/DrumKt;
+Lapp/small/airlive/GlassHeartKt;
+Lapp/small/airlive/PagesMonoKt;
+Lapp/small/airlive/UiState;

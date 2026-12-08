@@ -10,7 +10,7 @@ import kotlin.math.exp
 import kotlin.math.sin
 
 /**
- * 2.0: the app's two sounds, made in code (no audio files, no model): a heartbeat thump (lub-dub) for "Feel it" and a
+ * 2.0: the app's sounds, made in code (no audio files, no model): a heartbeat thump (lub-dub) for "Feel it" and a
  * short rising chirp when the band's heart rate locks on. Harmonics and a soft click keep the thump audible on a phone
  * speaker, which cannot play the 60 Hz fundamental itself.
  */
@@ -26,14 +26,27 @@ object Sonic {
         return amp * (env * body + click)
     }
 
+    /** 3.3: the lub-dub as a deep sub thump in a large room: the dry hit plus a few early reflections and a soft tail. */
     fun thump(): ShortArray {
-        val n = (RATE * 0.42).toInt()
+        val n = (RATE * 0.62).toInt()
+        val dry = DoubleArray(n) { i -> val t = i / RATE.toDouble(); 0.42 * (hit(t, 72.0, 1.0, 20.0) + hit(t - 0.17, 60.0, 0.7, 24.0)) }
+        val wet = room(dry, 0.30)
         return ShortArray(n) { i ->
-            val t = i / RATE.toDouble()
-            val v = 0.42 * (hit(t, 72.0, 1.0, 20.0) + hit(t - 0.17, 60.0, 0.7, 24.0))
-            val fade = if (i > n - 441) (n - i) / 441.0 else 1.0
-            (v.coerceIn(-1.0, 1.0) * fade * Short.MAX_VALUE).toInt().toShort()
+            val fade = if (i > n - 882) (n - i) / 882.0 else 1.0
+            (wet[i].coerceIn(-1.0, 1.0) * fade * Short.MAX_VALUE).toInt().toShort()
         }
+    }
+
+    /** A large stone room: early reflections at 23-71 ms and a decaying tail (feedback combs), [mix] of it added. */
+    private fun room(x: DoubleArray, mix: Double): DoubleArray {
+        val y = x.copyOf()
+        for ((ms, g) in listOf(23 to 0.42, 37 to 0.34, 53 to 0.28, 71 to 0.22)) {
+            val d = RATE * ms / 1000
+            val c = DoubleArray(x.size)
+            for (i in x.indices) c[i] = x[i] + (if (i >= d) 0.55 * c[i - d] else 0.0)
+            for (i in x.indices) if (i >= d) y[i] += mix * g * c[i - d]
+        }
+        return y
     }
 
     fun chirp(): ShortArray {
@@ -62,6 +75,35 @@ object Sonic {
         }
     }
 
+    /**
+     * 3.2 L1: the move nudge, three rising marimba-like notes (G5, B5, E6). Also shipped as res/raw/nudge.wav for the
+     * nudge channels' own sound (a test checks the file is this sound).
+     */
+    fun nudge(): ShortArray {
+        val n = (RATE * 0.6).toInt()
+        val notes = doubleArrayOf(784.0, 987.77, 1318.51)
+        return ShortArray(n) { i ->
+            val t = i / RATE.toDouble()
+            var v = 0.0
+            for (k in notes.indices) {
+                val u = t - k * 0.11
+                if (u >= 0) v += (1 - exp(-u * 400)) * exp(-u * 9) * (sin(2 * PI * notes[k] * u) + 0.3 * sin(2 * PI * notes[k] * 3 * u) * exp(-u * 20))
+            }
+            val fade = if (i > n - 882) (n - i) / 882.0 else 1.0
+            (0.3 * v * fade).coerceIn(-1.0, 1.0).let { (it * Short.MAX_VALUE).toInt().toShort() }
+        }
+    }
+
+    /** 3.2 L4: a short wood tick for each counted rep. */
+    fun tick(): ShortArray {
+        val n = (RATE * 0.07).toInt()
+        return ShortArray(n) { i ->
+            val t = i / RATE.toDouble()
+            val v = 0.5 * exp(-t * 90) * (sin(2 * PI * 1250 * t) + 0.4 * sin(2 * PI * 2900 * t))
+            (v.coerceIn(-1.0, 1.0) * Short.MAX_VALUE).toInt().toShort()
+        }
+    }
+
     /** 16-bit mono PCM as a WAV file. */
     fun wav(pcm: ShortArray): ByteArray {
         val data = pcm.size * 2
@@ -84,9 +126,13 @@ class Sounds(ctx: Context) {
     private val beatId = pool.load(File(ctx.cacheDir, "beat.wav").apply { writeBytes(Sonic.wav(Sonic.thump())) }.path, 1)
     private val chirpId = pool.load(File(ctx.cacheDir, "lock.wav").apply { writeBytes(Sonic.wav(Sonic.chirp())) }.path, 1)
     private val chimeId = pool.load(File(ctx.cacheDir, "chime.wav").apply { writeBytes(Sonic.wav(Sonic.chime())) }.path, 1)
+    private val tickId = pool.load(File(ctx.cacheDir, "tick.wav").apply { writeBytes(Sonic.wav(Sonic.tick())) }.path, 1)
+    private val nudgeId = pool.load(File(ctx.cacheDir, "nudge.wav").apply { writeBytes(Sonic.wav(Sonic.nudge())) }.path, 1)
 
     fun beat() = pool.play(beatId, 1f, 1f, 1, 0, 1f)
     fun chirp() = pool.play(chirpId, 0.5f, 0.5f, 1, 0, 1f)
     fun chime() = pool.play(chimeId, 0.6f, 0.6f, 1, 0, 1f)
+    fun tick() = pool.play(tickId, 0.7f, 0.7f, 1, 0, 1f)
+    fun nudge() = pool.play(nudgeId, 0.7f, 0.7f, 1, 0, 1f)
     fun release() = pool.release()
 }

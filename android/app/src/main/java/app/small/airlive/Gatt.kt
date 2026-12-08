@@ -27,7 +27,7 @@ object Gatt {
     val BATTERY_LEVEL = uuid(0x2A19)
     val RSC_MEASUREMENT = uuid(0x2A53)
 
-    /** Identifiers that add nothing for the user and should not land in a shared log. */
+    /** Identifiers that add nothing for the wearer and should not land in a shared log. */
     val SKIP_READ = setOf(uuid(0x2A23), uuid(0x2A25), uuid(0x2A50)) // System ID, Serial number, PnP ID
 
     private val serviceNames = mapOf(

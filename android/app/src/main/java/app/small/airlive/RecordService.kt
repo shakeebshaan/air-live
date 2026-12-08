@@ -92,7 +92,7 @@ class RecordService : Service() {
             .setSmallIcon(R.drawable.ic_rec)
             .setContentTitle(title)
             .setContentText(text)
-            .setColor(0xFFFF3B5C.toInt())
+            .setColor(0xFFAC101C.toInt())
             .setOngoing(true)
             .setOnlyAlertOnce(true)
             .setSilent(true)

@@ -14,6 +14,8 @@ import android.bluetooth.BluetoothStatusCodes
 import android.bluetooth.le.ScanCallback
 import android.bluetooth.le.ScanResult
 import android.bluetooth.le.ScanSettings
+import android.app.NotificationManager
+import android.content.ActivityNotFoundException
 import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
@@ -32,9 +34,6 @@ import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
 import android.os.SystemClock
-import android.os.VibrationEffect
-import android.os.Vibrator
-import android.os.VibratorManager
 import android.widget.Toast
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -52,6 +51,7 @@ import java.io.BufferedWriter
 import java.io.File
 import java.text.SimpleDateFormat
 import java.time.Instant
+import java.time.LocalDate
 import java.time.ZoneId
 import java.time.temporal.ChronoUnit
 import java.util.Date
@@ -71,6 +71,10 @@ class Engine private constructor(private val app: Context) : Actions {
         fun askPerms(perms: Array<String>)
         fun askHealth(perms: Set<String>)
         fun open(i: Intent)
+        /** 4.0: Android would explain the permission first (refused once; it will still ask). */
+        fun rationale(perm: String): Boolean = false
+        fun meter(on: Boolean) {}
+        fun page(name: String) {}
     }
 
     companion object {
@@ -80,7 +84,17 @@ class Engine private constructor(private val app: Context) : Actions {
         fun get(ctx: Context): Engine = one ?: synchronized(this) { one ?: Engine(ctx.applicationContext).also { one = it } }
         fun peek(): Engine? = one
 
-        const val MOVE_PAGE = 1
+        const val BURN_PAGE = 2
+        const val MOVE_PAGE = 3
+        const val MAP_PAGE = 4
+        const val PLACES_PAGE = 5
+        const val PHONE_PAGE = 9
+        val PAGES = listOf("LIVE", "YOU", "BURN", "MOVE", "MAP", "PLACES", "DAY", "SLEEP", "TRENDS", "PHONE", "DATA")
+
+        /** The phone's step counter readings kept by the app (read only; for the nudges with the app closed). */
+        fun loadCounter(ctx: Context): List<CounterSample> = try {
+            File(ctx.filesDir, "phonesteps.csv").takeIf { it.exists() }?.readLines()?.mapNotNull(CounterSample::parse).orEmpty()
+        } catch (_: Exception) { emptyList() }
     }
 
     var host: Host? = null
@@ -99,7 +113,7 @@ class Engine private constructor(private val app: Context) : Actions {
     private var lastHrAt = 0L
     private var lastRscAt = 0L
 
-    // 2.0: connect by itself
+    // 2.0: connect to the band by itself
     private val prefs = app.getSharedPreferences("airlive", Context.MODE_PRIVATE)
     private var userStopped = false
     private var autoScan = false
@@ -117,6 +131,13 @@ class Engine private constructor(private val app: Context) : Actions {
     private val health = HealthReader(app)
     private var historyJob: Job? = null
     private var historyAt = 0L
+
+    // 3.1: the app's own day history (app-private, never uploaded) and the insights worked out from it
+    private val archive = Archive(File(app.filesDir, "history"))
+    private var archiveJob: Job? = null
+    private var archivedSlowAt: Instant? = null
+    private var insJob: Job? = null
+    private var insAgain = false
 
     // Phone location (the band has no GPS)
     private var lastGpsAt = 0L
@@ -147,6 +168,20 @@ class Engine private constructor(private val app: Context) : Actions {
     private var lastGuess: Doing? = null
     private var tickN = 0L
 
+    // 3.2: fat loss (L1-L14, C7, C13, A8), every day's trail (D26) and places (D5-D25), what the phone knows (E1-E18)
+    val burn = BurnCtl(app, { ui }, { ui = ui.copy(burn = it) }, { if (ui.settings.sounds) snd() else null }, { recompute() }) // 4.0: rep ticks and chimes only with Sounds on
+    val trails = TrailCtl(app, this)
+    val phoneCtl = PhoneCtl(app, this)
+
+    // 4.0: Setup and Settings > Permissions (the permission state of the phone), appearance and sound
+    val setupCtl = SetupCtl(app, this, health, scope)
+    private val dndChange = object : BroadcastReceiver() {
+        override fun onReceive(c: Context, i: Intent) { DndLog.sample(app) }
+    }
+
+    // 3.4: all the history (M1-M10): the read-back, change notes, back-dated scores, rollups, the past day, the frame meter
+    val hist = HistCtl(app, archive, health, scope, { ui }, { ui = ui.copy(hist = it) }, { ui.history?.source ?: prefs.getString("bandSource", null) })
+
     init {
         val start = System.currentTimeMillis()
         ui = ui.copy(
@@ -154,17 +189,28 @@ class Engine private constructor(private val app: Context) : Actions {
             restTyped = prefs.getInt("restTyped", 0).takeIf { it > 0 },
             noMap = prefs.getBoolean("noMap", false),
             zonesAsked = prefs.getBoolean("zonesAsked", false),
+            sleepNeed = prefs.getInt("sleepNeed", 480),
+            installedAt = installDay(),
             sessionFrom = start,
             hasStepSensor = sm.getDefaultSensor(Sensor.TYPE_STEP_DETECTOR) != null || sm.getDefaultSensor(Sensor.TYPE_STEP_COUNTER) != null,
             hasGyro = sm.getDefaultSensor(Sensor.TYPE_GYROSCOPE) != null,
         )
+        ui = ui.copy(burn = burn.load(), trail = trails.load(), phone = phoneCtl.load(), setup = setupCtl.load(),
+            settings = AppSettings.parse(prefs.getString("settings", null)))
+        Nudges.arm(app)
+        // 4.0 E13: Do Not Disturb read from the system's own filter (no notification access): changes while the app runs
+        ContextCompat.registerReceiver(app, dndChange, IntentFilter(NotificationManager.ACTION_INTERRUPTION_FILTER_CHANGED), ContextCompat.RECEIVER_NOT_EXPORTED)
+        DndLog.sample(app)
         scope.launch {
             val loaded = withContext(Dispatchers.IO) {
+                archive.load()
                 Loaded(loadRecoveries(), loadSessions(), Doings.load(app), loadCounter())
             }
             counterSamples = ArrayList(loaded.counter)
             ui = ui.copy(recoveries = loaded.recoveries, sessions = loaded.sessions, marks = loaded.marks)
             showSession(null)
+            recompute()
+            hist.onLoaded()
         }
     }
 
@@ -180,10 +226,13 @@ class Engine private constructor(private val app: Context) : Actions {
         main.post(tick)
         registerBt()
         main.postDelayed({ autoStart() }, 600)
-        if (ui.feel) { main.removeCallbacks(beatLoop); main.post(beatLoop) }
+        if (heartNowOpen && ui.settings.heartSound) { main.removeCallbacks(beatLoop); main.post(beatLoop) }
         updateSensors()
         startDoing()
         ui = ui.copy(stepsAllowed = Doings.allowed(app))
+        burn.onVisible(true)
+        trails.onVisible(true)
+        phoneCtl.onVisible(true)
     }
 
     fun onHidden() {
@@ -192,6 +241,68 @@ class Engine private constructor(private val app: Context) : Actions {
         if (!ui.recording) quiet()
         updateSensors()
         log?.flush()
+        burn.onVisible(false)
+        trails.onVisible(false)
+        phoneCtl.onVisible(false)
+        scope.launch { try { hist.scheduleBackground(health.backgroundAllowed()) } catch (_: Exception) {} }
+    }
+
+    /** The app is on screen (the trail and phone controllers ask). */
+    fun isVisible() = visible
+    fun hostOpen(i: Intent) = host?.open(i)
+    fun hostAskPerms(p: Array<String>) = host?.askPerms(p)
+    fun hostAskHealth(p: Set<String>) = host?.askHealth(p)
+    fun hostRationale(p: String) = host?.rationale(p) ?: false
+    /** 4.0: open a Settings screen; false when this phone has nothing for the intent (the guide tries the next link). */
+    fun hostTryOpen(i: Intent): Boolean = host?.let { h -> try { h.open(i); true } catch (_: ActivityNotFoundException) { false } catch (_: SecurityException) { false } } ?: false
+    fun setSetup(v: SetupUi) { ui = ui.copy(setup = v) }
+    fun setTrail(t: TrailUi) { ui = ui.copy(trail = t) }
+    fun minutesRange(from: LocalDate, to: LocalDate): Map<LocalDate, Minutes> = archive.minutesRange(from, to)
+    fun dayRecs(): List<DayRec> = archive.days()
+    fun sound(): Sounds? = if (ui.settings.sounds) snd() else null
+    fun addSessions(m: List<SessionMeta>) { if (m.isNotEmpty()) ui = ui.copy(sessions = (ui.sessions + m).distinctBy { it.start }.sortedByDescending { it.start }) }
+    fun setPhone(p: PhoneUi) { ui = ui.copy(phone = p) }
+    fun again() = recompute()
+
+    /** A notification (circuit hour, still alert, a meeting's calm) opened the app: show its page. */
+    fun openFrom(action: String?) {
+        val page = when (action) {
+            Nudges.OPEN_CIRCUIT, Nudges.OPEN_BURN -> BURN_PAGE
+            Nudges.OPEN_CALM, Nudges.OPEN_PHONE -> PHONE_PAGE
+            Nudges.OPEN_MAP -> MAP_PAGE
+            TrailService.OPEN -> PLACES_PAGE
+            else -> return
+        }
+        ui = ui.copy(goPage = page, goNonce = ui.goNonce + 1)
+        if (action == Nudges.OPEN_CIRCUIT) burn.cmd(BurnCmd.Start) { host?.askHealth(it) }
+        if (action == Nudges.OPEN_CALM) phoneCtl.cmd(PhoneCmd.Breathe)
+    }
+
+    /** The still alert's snooze came from the notification. */
+    fun onNudgeSettings() = main.post { burn.reloadSettings() }
+
+    override fun burn(c: BurnCmd) = burn.cmd(c) { host?.askHealth(it) }
+    override fun trail(c: TrailCmd) = trails.cmd(c)
+    override fun phone(c: PhoneCmd) = phoneCtl.cmd(c)
+    override fun hist(c: HistCmd) {
+        hist.cmd(c) { allowOlder() }
+        if (c is HistCmd.ViewDay) trails.cmd(TrailCmd.Day(c.date ?: LocalDate.now()))
+        if (c is HistCmd.Meter) host?.meter(c.on)
+        // the frame meter files the history view's frames under its own name
+        if (c is HistCmd.Open) host?.page("HISTORY")
+        if (c is HistCmd.Close) host?.page(PAGES.getOrElse(page) { "?" })
+    }
+
+    /** 3.4 M1: the read-back carried on by the background job; true = more to read (the job asks to run again). */
+    suspend fun backgroundFill(): Boolean {
+        val src = prefs.getString("bandSource", null) ?: return false
+        if (health.backgroundAllowed() != true || health.historyAllowed() != true) return false
+        withContext(Dispatchers.IO) { archive.load() }
+        val s0 = hist.state() ?: Backfill.start(LocalDate.now())
+        if (s0.done) return false
+        val s = withContext(Dispatchers.IO) { hist.runMonths(src, s0, 24) { true } }
+        hist.afterArchive()
+        return !s.done
     }
 
     /** Off screen and not recording: stop what 2.0 stopped when the screen went away (the band link stays, as in 2.0). */
@@ -213,6 +324,7 @@ class Engine private constructor(private val app: Context) : Actions {
         try { sounds?.release() } catch (_: Exception) {}
         sounds = null
         updateSensors()
+        burn.close()
         ui = ui.copy(device = null, connected = false, scanning = false, found = emptyList(), bpm = null, hrStaleS = 0, status = UiState().status)
     }
 
@@ -252,6 +364,7 @@ class Engine private constructor(private val app: Context) : Actions {
 
     /** The answer to the permission dialogs. */
     fun onPerms() {
+        setupCtl.onPerms()
         startLocation()
         ui = ui.copy(stepsAllowed = Doings.allowed(app))
         updateSensors()
@@ -261,6 +374,7 @@ class Engine private constructor(private val app: Context) : Actions {
     }
 
     fun onHealthAnswer() {
+        setupCtl.onHealth()
         health.forget() // new permissions: fetch the 30-day history and workouts again now
         refreshHistory()
     }
@@ -278,7 +392,7 @@ class Engine private constructor(private val app: Context) : Actions {
         if (ui.scanning) return
         userStopped = false
         if (!bluetoothAllowed()) {
-            host?.askPerms(neededPerms().toTypedArray())
+            hostAskPerms(neededPerms().toTypedArray())
             return
         }
         val bt = adapter ?: return status("This phone has no Bluetooth")
@@ -618,9 +732,10 @@ class Engine private constructor(private val app: Context) : Actions {
             lastHrAt = SystemClock.elapsedRealtime()
             if (!lockedThisLink) {
                 lockedThisLink = true
-                try { snd()?.chirp() } catch (_: Exception) {}
+                if (ui.settings.sounds) try { snd()?.chirp() } catch (_: Exception) {}
             }
             rrSinceTick += r.rrMs
+            Band.onPacket(r.bpm, r.rrMs)
             ui = ui.copy(
                 bpm = r.bpm,
                 contact = r.contact,
@@ -726,7 +841,11 @@ class Engine private constructor(private val app: Context) : Actions {
                 if (ui.history == null) ui = ui.copy(hc = HcState.READING)
                 val day = withContext(Dispatchers.IO) { health.read() }
                 ui = ui.copy(hc = HcState.READY, history = day, hcError = null)
+                day.source?.let { burn.store.bandSource = it }
+                val bg = withContext(Dispatchers.IO) { health.backgroundAllowed() }
+                if (bg != ui.burn.bgBand) ui = ui.copy(burn = ui.burn.copy(bgBand = bg))
                 matchWorkouts()
+                keepArchive(day)
             } catch (e: Exception) {
                 ui = ui.copy(hc = HcState.ERROR, hcError = "${e.javaClass.simpleName}: ${e.message?.take(140)}")
             }
@@ -739,6 +858,7 @@ class Engine private constructor(private val app: Context) : Actions {
         override fun run() {
             val now = SystemClock.elapsedRealtime()
             tickN++
+            if (ui.connected && ui.bpm != null && lastHrAt != 0L && now - lastHrAt < 5_000) Hz.poke() // live beats move the heart and the pipes
             ui = ui.copy(
                 hrStaleS = if (lastHrAt == 0L) 0 else ((now - lastHrAt) / 1000).toInt(),
                 fixAgeS = if (fixAt == 0L) null else ((now - fixAt) / 1000).toInt(),
@@ -772,7 +892,7 @@ class Engine private constructor(private val app: Context) : Actions {
         if (result != null) {
             recoveries = (recoveries + result).takeLast(60)
             saveRecovery(result)
-            try { snd()?.chime() } catch (_: Exception) {}
+            uiSound(UiSound.CHIME) // 4.0: chimes only with Sounds on
         }
         val rv = if (recovery.phase == RecoveryDetector.Phase.MEASURE) {
             RecoveryView((nowMs / 1000 - recovery.t0).toInt(), recovery.peak, fresh?.let { recovery.peak - it }, recovery.drop60, recovery.auto)
@@ -786,7 +906,7 @@ class Engine private constructor(private val app: Context) : Actions {
             val done = stats.splits.count { !it.partial }
             if (done > splitsDone) {
                 splitsDone = done
-                try { snd()?.chime() } catch (_: Exception) {}
+                uiSound(UiSound.CHIME)
             }
         }
         ui = s.copy(
@@ -800,33 +920,64 @@ class Engine private constructor(private val app: Context) : Actions {
             recordS = if (s.recording) (nowMs - recordAt) / 1000 else s.recordS,
             motionHz = if (motionOn) motion.hz() else null,
         )
+        burn.second(nowMs, ui)
+        trails.second(nowMs)
+        phoneCtl.second(nowMs)
     }
 
     // ---------------------------------------------------------------- 2.0: feel each beat
 
-    override fun toggleFeel() {
-        ui = ui.copy(feel = !ui.feel)
+    override fun uiSound(kind: UiSound) {
+        // 4.0: Settings > Sound and haptics > Sounds (off by default)
+        if (!ui.settings.sounds) return
+        try {
+            when (kind) {
+                UiSound.TICK -> snd()?.tick()
+                UiSound.CHIME -> snd()?.chime()
+            }
+        } catch (_: Exception) {}
+    }
+
+    override fun goTo(page: Int) {
+        ui = ui.copy(goPage = page, goNonce = ui.goNonce + 1)
+    }
+
+    // 4.0: Setup, a card's Turn on, Settings > Permissions; Settings > Appearance and Sounds
+    override fun setup(c: SetupCmd) = setupCtl.cmd(c)
+
+    override fun setting(c: SettingCmd) {
+        val s = ui.settings
+        val n = when (c) {
+            is SettingCmd.SetAppearance -> s.copy(appearance = c.a)
+            is SettingCmd.Sounds -> s.copy(sounds = c.on, heartSound = s.heartSound && c.on)
+            is SettingCmd.HeartSound -> s.copy(heartSound = c.on && s.sounds)
+            is SettingCmd.Haptics -> s.copy(haptics = c.on)
+        }
+        prefs.edit().putString("settings", n.line()).apply()
+        ui = ui.copy(settings = n)
+        heartNow(heartNowOpen)
+    }
+
+    // 4.0: "Heartbeat sound on Heart now" (Settings, off by default): one soft beat for each beat the band reported,
+    // only while Heart now is on screen (never a beat the band did not send)
+    private var heartNowOpen = false
+    private var beatsHeard = -1L
+
+    override fun heartNow(open: Boolean) {
+        heartNowOpen = open
         main.removeCallbacks(beatLoop)
-        if (ui.feel) main.post(beatLoop)
+        beatsHeard = -1L
+        if (open && ui.settings.heartSound) main.post(beatLoop)
     }
 
     private val beatLoop = object : Runnable {
         override fun run() {
-            if (!ui.feel) return
-            val bpm = ui.bpm
-            val fresh = bpm != null && bpm in 30..220 && ui.connected && ui.hrStaleS < 5
-            if (fresh) {
-                buzz()
-                try { snd()?.beat() } catch (_: Exception) {}
-            }
-            main.postDelayed(this, if (fresh) 60_000L / bpm!! else 1_000L)
+            if (!heartNowOpen || !ui.settings.heartSound || !visible) return
+            val n = Band.beats.count(System.nanoTime() / 1e9)
+            if (beatsHeard in 0 until n) try { snd()?.beat() } catch (_: Exception) {}
+            beatsHeard = n
+            main.postDelayed(this, 20L)
         }
-    }
-
-    private fun buzz() {
-        val v: Vibrator = if (Build.VERSION.SDK_INT >= 31) (app.getSystemService(Context.VIBRATOR_MANAGER_SERVICE) as VibratorManager).defaultVibrator
-        else @Suppress("DEPRECATION") (app.getSystemService(Context.VIBRATOR_SERVICE) as Vibrator)
-        try { v.vibrate(VibrationEffect.createWaveform(longArrayOf(0, 24, 120, 16), intArrayOf(0, 255, 0, 150), -1)) } catch (_: Exception) {}
     }
 
     // ---------------------------------------------------------------- Record: the CSV log, the track, screen off
@@ -882,7 +1033,7 @@ class Engine private constructor(private val app: Context) : Actions {
         }
         ui = ui.copy(recording = false, sessions = sessions, shownSession = if (pts.size >= 2) start else ui.shownSession)
         try { app.stopService(Intent(app, RecordService::class.java)) } catch (_: Exception) {}
-        Toast.makeText(app, "Saved ${logFile?.name}. Tap Share log to send it.", Toast.LENGTH_LONG).show()
+        Toast.makeText(app, "Saved ${logFile?.name}. Share it from Settings > Band and data.", Toast.LENGTH_LONG).show()
         updateSensors()
         matchWorkouts()
         if (!visible) {
@@ -981,6 +1132,123 @@ class Engine private constructor(private val app: Context) : Actions {
         if (rest != null) e.putInt("restTyped", rest) else e.remove("restTyped")
         e.putBoolean("zonesAsked", true).apply()
         ui = ui.copy(age = age, restTyped = rest, zonesAsked = true)
+        recompute()
+    }
+
+    // ---------------------------------------------------------------- 3.1: the day history and the insights
+
+    private fun installDay(): LocalDate? = try {
+        Instant.ofEpochMilli(app.packageManager.getPackageInfo(app.packageName, 0).firstInstallTime).atZone(ZoneId.systemDefault()).toLocalDate()
+    } catch (_: Exception) {
+        null
+    }
+
+    /**
+     * Keeps the app's own day history up to date from what Health Connect just gave: today by the minute each read;
+     * with each slow read (every 15 minutes) the last 30 days' lines, yesterday by the minute again, any missing day
+     * by the minute once, and (with the history permission) the older days once a day. Then the insights again.
+     */
+    private fun keepArchive(day: BandDay) {
+        val source = day.source ?: return
+        if (archiveJob?.isActive == true) return
+        archiveJob = scope.launch {
+            try {
+                val perm = withContext(Dispatchers.IO) {
+                    archive.load()
+                    val zone = ZoneId.systemDefault()
+                    val today = day.readAt.atZone(zone).toLocalDate()
+                    day.todayMin?.let { archive.putMinutes(it, save = false) }
+                    val slowNew = day.slowAt != null && day.slowAt != archivedSlowAt
+                    var perm = ui.historyPerm
+                    if (slowNew) {
+                        archivedSlowAt = day.slowAt
+                        if (prefs.getString("bandSource", null) != source) prefs.edit().putString("bandSource", source).apply()
+                        var d = today.minusDays(30)
+                        while (d.isBefore(today)) {
+                            if (!archive.hasMinutes(d) || d == today.minusDays(1)) health.minutes(d, zone, source)?.let { archive.putMinutes(it) }
+                            d = d.plusDays(1)
+                        }
+                        day.todayMin?.let { archive.putMinutes(it) }
+                        perm = health.historyAllowed()
+                        // 3.4: Health Connect's change notes (late syncs, edits, deletions); the read-back of older months runs in [HistCtl]
+                        try { hist.followChanges(source) } catch (_: Exception) {}
+                    }
+                    val from = if (slowNew) today.minusDays(30) else today
+                    DayBuild.days(day.trends, day.sleeps, { archive.minutes(it) }, from, today, zone).forEach { archive.put(it) }
+                    if (slowNew) archive.save()
+                    perm
+                }
+                if (perm != ui.historyPerm) ui = ui.copy(historyPerm = perm)
+                hist.afterArchive()
+                hist.fill(perm)
+            } catch (_: Exception) {}
+            recompute()
+        }
+    }
+
+    /** Works every insight out again off the main thread (a few milliseconds of sums over 35 days). */
+    private fun recompute() {
+        if (insJob?.isActive == true) { insAgain = true; return }
+        insJob = scope.launch {
+            do {
+                insAgain = false
+                val s = ui
+                val h = s.history
+                val ins = try {
+                    withContext(Dispatchers.IO) {
+                        val zone = ZoneId.systemDefault()
+                        val now = Instant.now()
+                        val today = now.atZone(zone).toLocalDate()
+                        val mins = archive.minutesRange(today.minusDays(35), today)
+                        val habits = phoneCtl.habits()
+                        Insights.compute(
+                            InsIn(
+                                archive.days(), mins, now, zone, s.zones, s.sleepNeed, h?.workouts.orEmpty(), s.recoveries, h?.trends.orEmpty(),
+                                h?.steps?.toInt(), h?.stepsNewest, s.installedAt, habits = habits,
+                            ),
+                        )
+                    }
+                } catch (_: Exception) {
+                    null
+                }
+                if (ins != null) ui = ui.copy(ins = ins)
+                // 3.2: the BURN cards, from the same day history plus the app's own logs
+                val samples = ArrayList(counterSamples)
+                val st = burn.store
+                val b = ui.burn
+                val bi = try {
+                    withContext(Dispatchers.IO) {
+                        val zone = ZoneId.systemDefault()
+                        val today = LocalDate.now(zone)
+                        BurnMath.compute(
+                            BurnIn(
+                                System.currentTimeMillis(), zone, archive.minutesRange(today.minusDays(35), today), archive.days(), st.runs(), st.nudged(),
+                                st.mealTaps(), b.meals, st.fasts(), st.food(), st.weighs(), b.target, b.plan, b.still, b.band, s.age,
+                                phoneMinutes = { d -> PhoneMinutes.of(samples, d, zone) }, marks = s.marks,
+                                activeKcal = h?.trends?.get(Kind.ACTIVE_KCAL).orEmpty(), todayBurned = h?.totalKcal, todayFoodHc = h?.more?.get(Kind.FOOD_KCAL),
+                                workouts = h?.workouts.orEmpty(), hcWeights = h?.trends?.get(Kind.WEIGHT).orEmpty(),
+                            ),
+                        )
+                    }
+                } catch (_: Exception) {
+                    null
+                }
+                if (bi != null) ui = ui.copy(burn = ui.burn.copy(ins = bi))
+                phoneCtl.recompute()
+                trails.recompute()
+            } while (insAgain)
+        }
+    }
+
+    override fun setSleepNeed(min: Int) {
+        prefs.edit().putInt("sleepNeed", min).apply()
+        ui = ui.copy(sleepNeed = min)
+        recompute()
+    }
+
+    /** F23 / F35: Health Connect's history permission, asked only from those cards. */
+    override fun allowOlder() {
+        try { host?.askHealth(setOf(HealthReader.HISTORY)) } catch (_: Exception) {}
     }
 
     override fun recoveryTest() {
@@ -1011,6 +1279,28 @@ class Engine private constructor(private val app: Context) : Actions {
     override fun pickSession(start: Long?) {
         if (ui.recording) return
         showSession(start)
+    }
+
+    /** MAP-17: a saved recording as a GPX file, sent only where the user picks in the share sheet. */
+    override fun shareSession(start: Long) {
+        val m = ui.sessions.firstOrNull { it.start == start } ?: return
+        scope.launch {
+            val f = withContext(Dispatchers.IO) {
+                try {
+                    val pts = loadTrack(m)
+                    val dir = app.getExternalFilesDir(null)
+                    if (pts.size < 2 || dir == null) null else {
+                        val name = java.time.format.DateTimeFormatter.ofPattern("yyyy-MM-dd-HHmm").format(Instant.ofEpochMilli(m.start).atZone(ZoneId.systemDefault()))
+                        File(dir, "air-live-recording-$name.gpx").also { it.writeText(TrailMath.gpx(pts, "Air Live $name")) }
+                    }
+                } catch (_: Exception) { null }
+            } ?: return@launch
+            try {
+                val uri = FileProvider.getUriForFile(app, "app.small.airlive.files", f)
+                val send = Intent(Intent.ACTION_SEND).setType("application/gpx+xml").putExtra(Intent.EXTRA_STREAM, uri).addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                hostOpen(Intent.createChooser(send, "Send ${f.name}"))
+            } catch (_: Exception) {}
+        }
     }
 
     /** Shows a saved recording on the MAP page (null = the newest). */
@@ -1055,6 +1345,17 @@ class Engine private constructor(private val app: Context) : Actions {
     override fun onPage(page: Int) {
         this.page = page
         updateSensors()
+        Hz.poke()
+        host?.page(PAGES.getOrElse(page) { "?" })
+    }
+
+    // 4.0: the screen on show (a tab or a detail id): motion at 100 a second only on Phone sensors; the frame meter files
+    // frames under the screen's name
+    override fun onScreen(name: String) {
+        page = if (name == "sensors") MOVE_PAGE else 0
+        updateSensors()
+        Hz.poke()
+        host?.page(name)
     }
 
     override fun allowMotion() {
@@ -1162,6 +1463,9 @@ class Engine private constructor(private val app: Context) : Actions {
         main.post { ui = ui.copy(marks = (ui.marks + marks).sortedBy { it.t }) }
     }
 
+    /** The day's live heart rate for the trail service (null unless the band's live link is fresh). */
+    fun freshBpm(): Int? = ui.let { if (it.connected && it.bpm != null && it.hrStaleS < 3) it.bpm else null }
+
     /** The phone's own guess, used until Play services has reported anything (or when it is missing). */
     private fun guessDoing() {
         if (!stepsOn && !motionOn && !locationOn) return
@@ -1175,5 +1479,7 @@ class Engine private constructor(private val app: Context) : Actions {
         val m = DoingMark(System.currentTimeMillis(), g, 'p')
         Doings.append(app, listOf(m))
         ui = ui.copy(marks = ui.marks + m)
+        Nudges.onDoing(app, listOf(m))
+        trails.onDoing(listOf(m))
     }
 }

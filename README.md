@@ -1,27 +1,33 @@
 # Air Live
 
-**Live heart rate and everything else your Google Fitbit Air records, in one animated Android app.**
+**Live heart rate and everything else your Google Fitbit Air records, in one clear Android app.**
 No account, no cloud, no analytics: your data stays on your phone.
 
 <p align="center">
-  <img src="docs/demo.webp" width="300" alt="Air Live demo: live heart gauge, motion, heart trail map, day rings">
+  <img src="docs/demo.webp" width="300" alt="Air Live demo: setup, Today, Heart now pulsing with each beat, a number's history, the hourly circuit, Sleep and Trends">
 </p>
 
 [**Download the APK**](https://github.com/shakeebshaan/air-live/releases/latest) · Android 8.0 or newer · [What is new](https://github.com/shakeebshaan/air-live/releases)
 
-![Air Live: the LIVE, MOVE, MAP and DAY pages](docs/screens.png)
+![Air Live: Today, Heart now, a number's history and Sleep, in light and dark](docs/screens.png)
 
-The screens above use a made-up run and day, not anyone's real data.
+The screens above use made-up data, not anyone's real data.
 
 ## What it shows
 
-| Page | What you get |
+Five tabs, each a column of summary cards; a tap on a card opens its detail, and every number with a history opens
+the same history view (7 days to all time, your usual range, compare with the period before, every year).
+
+| Tab | What you get |
 |---|---|
-| **LIVE** | Your heart rate straight from the band over Bluetooth, about once a second, on an animated gauge. Heart zones from your age and resting heart rate. A recovery test that measures how fast your heart rate drops after effort. |
-| **MOVE** | The phone's own accelerometer and gyroscope, live at 100 readings a second, a 3D force ball, steps per minute, heart beats per step and a timeline of walking, running, cycling and still. |
-| **MAP** | A heart-coloured trail of your walk or run on OpenStreetMap, with speed, pace, km splits, climb, your best km and a 3D replay. A trail-only mode works offline. Recording keeps going with the screen off, with live bpm and Stop in the notification. |
-| **DAY** | Steps, calories and distance as liquid goal rings, and your 24 hours of heart rate, steps and sleep on one chart. |
-| **SLEEP, TRENDS, DATA** | Sleep stages, SpO2, HRV, resting heart rate, breathing, skin temperature, VO2 max and 30 days of charts, plus every reading the band shares. |
+| **Today** | How you are today in one look: readiness, your heart right now, steps, last night, and the cards that matter at this moment (move reminder, next meeting, your week, on this day). |
+| **Heart** | Your heart rate straight from the band over Bluetooth, about once a second, with a heart that beats with each real beat. Zones, resting heart rate, HRV, stress, a recovery test, fitness, heart alerts and your heart across your day. |
+| **Activity** | Steps, a move reminder and a guided hourly circuit, workouts, routes on OpenStreetMap coloured by heart rate, places, calories, eating windows, weight and the phone's own motion sensors. |
+| **Sleep** | Last night's stages, the night's heart, sleep score, sleep debt against your need, your rhythm and what helps your sleep. |
+| **Trends** | Every number over time, records and streaks, every day of the year, your body clock and your week. |
+
+Light and dark follow the phone (or pick one in Settings), text scales with the phone's font size, and every chart
+reads its values to TalkBack. Numbers the app works out itself say so and explain how with an (i).
 
 ## How it works
 
@@ -32,25 +38,28 @@ The screens above use a made-up run and day, not anyone's real data.
   [Health Connect](https://developer.android.com/health-and-fitness/guides/health-connect) on your phone. Air Live
   reads them from there and never writes anything back.
 - **Motion:** the band works out steps and activity from its motion sensors on the band itself and never sends the
-  raw readings out, so the MOVE page uses your phone's own sensors.
+  raw readings out, so the Activity tab uses your phone's own sensors.
 
 ## Privacy
 
 - No account, no analytics, no ads, no server of ours. Everything stays on the phone, and the app's files are left
   out of cloud backup and phone-to-phone transfer.
-- The app itself goes online only for map tiles: OpenStreetMap's tile server sees the map area you are looking at,
-  never your heart rate or your track. Trail-only mode uses no network at all.
-- Two links hand over to other apps, and only when you tap them: **Open in Maps** sends that one location to Google
-  Maps, and the Health Connect update link opens the Play Store.
-- A log leaves the phone only when you tap **Share log** yourself.
+- Network use: map tiles from OpenStreetMap while a street map is on screen (its tile server sees the map area you look
+  at, never your heart rate or your track; switch **Street map** off for none). Weather from Open-Meteo (your place
+  rounded to about 1 km, at most once an hour) only after you switch it on; Android's town look-up only when you tap
+  **Look up towns**.
+- The safety check-in sends one text to the one number you type, only after an unanswered "OK?" on a recorded outing.
+- The Health Connect update link opens the Play Store, only when you tap it.
+- A log or a GPX file leaves the phone only when you tap **Share** yourself.
 
 ## Set up
 
 1. Install the APK from [Releases](https://github.com/shakeebshaan/air-live/releases/latest). Your phone will ask you to allow installs from your
    browser or file manager.
 2. In the Google Health app open **Fitbit Air > Share heart rate**, so it says "Waiting to connect".
-3. Open Air Live and allow what it asks for: Nearby devices (the band), Location while using the app (Bluetooth
-   scanning and the map), Health Connect (the band's history), Physical activity and Notifications.
+3. Open Air Live. A setup screen lists what each permission is for; *Allow all* walks you through them, and for the
+   ones Android keeps in its Settings app (location all the time, battery, usage access) it shows the exact screens
+   to tap. Anything you skip can be turned on later from the card that needs it or from Settings > Permissions.
 
 ## Build from source
 
@@ -63,13 +72,12 @@ cd android
 ./gradlew recordPaparazziDebug   # writes the screen renders to app/src/test/snapshots
 ```
 
-The app is Kotlin and Jetpack Compose with no chart or map library: every chart, effect and map tile is drawn by
-the app itself.
+The app is Kotlin and Jetpack Compose (Material 3) with no chart or map library: every chart and map tile is drawn by
+the app itself. Text is set in Inter (SIL Open Font License).
 
 ## Coming next
 
-Insights from your own history, places and phone data, heart tests including a camera pulse scan, more animations,
-home-screen widgets and small games. Issues and ideas are welcome.
+Heart tests, home-screen widgets and more from your own history. Issues and ideas are welcome.
 
 ## Notes
 

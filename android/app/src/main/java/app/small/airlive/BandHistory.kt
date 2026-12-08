@@ -103,6 +103,10 @@ data class BandDay(
     val trends: Map<Kind, List<DayPoint>> = emptyMap(),
     /** Why the 30-day history or workouts could not be read (the last good ones stay on screen). */
     val slowError: String? = null,
+    /** 3.1: the band's sleep sessions of the last 31 days, today minute by minute, and when the slow part was last read. */
+    val sleeps: List<Sleep> = emptyList(),
+    val todayMin: Minutes? = null,
+    val slowAt: Instant? = null,
     val counts: Map<Kind, Int> = emptyMap(),
     val notAllowed: Set<Kind> = emptySet(),
     /** Types this phone's Health Connect cannot hold (skin temperature needs a newer Health Connect). */

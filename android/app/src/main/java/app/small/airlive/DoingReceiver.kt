@@ -36,6 +36,9 @@ class DoingReceiver : BroadcastReceiver() {
         if (marks.isEmpty()) return
         Doings.append(c, marks)
         Engine.peek()?.onDoing(marks)
+        // 3.2: L1 moves the still alert's time; D26 starts or stops the day's trail
+        Nudges.onDoing(c.applicationContext, marks)
+        Trails.onDoing(c.applicationContext, marks)
     }
 }
 
