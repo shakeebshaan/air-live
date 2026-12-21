@@ -13,6 +13,7 @@ import androidx.compose.runtime.Immutable
 import androidx.compose.runtime.ReadOnlyComposable
 import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Shape
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.Font
 import androidx.compose.ui.text.font.FontFamily
@@ -70,6 +71,44 @@ val DarkAir = AirColors(
     series = c(0x8DB3FF), seriesPrev = c(0xA2ABB8), live = c(0xFF6B63),
 )
 
+/**
+ * 4.13 V12 sunlight mode: LightAir for reading outdoors: near-white grounds, black text, text2 at 7:1 or more on every
+ * ground, accent and status colours darkened to 4.5:1 or more, outlines and dividers stronger, zones and sleep stages
+ * darker but as far apart as in LightAir (LookTest checks every pair). It beats the dark theme and the skins while on.
+ */
+val SunAir = LightAir.copy(
+    bg = c(0xF3F4F6), surface = c(0xFFFFFF), surface2 = c(0xE4E7EC),
+    text = c(0x000000), text2 = c(0x2B323C),
+    accent = c(0x0B3FA8), onAccent = c(0xFFFFFF), accentC = c(0xD3DFF8), onAccentC = c(0x082766),
+    outline = c(0x404752), divider = c(0x8E96A2), grid = c(0x9EA6B1), usualBand = c(0xD9DFE8),
+    good = c(0x005A41), goodC = c(0xD2EEE2), watch = c(0x6B3B00), watchC = c(0xF7E3C2), low = c(0x962805), lowC = c(0xF8DACE),
+    z = listOf(c(0x9C5A1E), c(0xA8431A), c(0x8E271B), c(0x721425), c(0x480C24)),
+    deep = c(0x1E1F6E), core = c(0x3048B0), rem = c(0x0A6A8A), awake = c(0x7E4A00),
+    series = c(0x0B3FA8), seriesPrev = c(0x3A4452), live = c(0xA41F1B),
+)
+
+/**
+ * 4.2 G20 skins inside CLEAR (PRO LOOK: a skin may change emphasis, never the fonts or the palette): each skin gives the
+ * accent role (buttons, links, selected chips, the chart line) to another of CLEAR's own colours and keeps every ground,
+ * text, zone, sleep stage and status colour as it is. Neon = CLEAR's green (good), Blood = CLEAR's live red, Ice =
+ * CLEAR's REM blue in dark and its navy in light; Black saver = the dark theme on pure black grounds (OLED). Contrast is
+ * checked in ShowTest. G15 Sky only chooses light or dark ([sky] is kept for the theme's callers; no tint).
+ */
+fun airColors(dark: Boolean, skin: Skin = Skin.CLEAR, @Suppress("UNUSED_PARAMETER") sky: SkyPhase? = null, sun: Boolean = false): AirColors {
+    if (sun) return SunAir // 4.13 V12: sunlight beats the dark theme and the skins
+    val b = if (dark) DarkAir else LightAir
+    return when (skin) {
+        Skin.CLEAR -> b
+        Skin.NEON -> b.copy(accent = b.good, onAccent = if (dark) b.bg else b.onAccent, accentC = b.goodC, onAccentC = b.text, series = b.good)
+        Skin.BLOOD -> b.copy(accent = b.live, onAccent = if (dark) b.bg else b.onAccent, accentC = b.lowC, onAccentC = b.text, series = b.live)
+        Skin.ICE -> if (dark) b.copy(accent = b.rem, onAccent = b.bg, series = b.rem)
+            else b.copy(accent = b.onAccentC, series = b.onAccentC)
+        Skin.BLACK -> DarkAir.copy(
+            bg = c(0x000000), surface = c(0x0A0B0D), surface2 = c(0x16181C), divider = c(0x1E2126), grid = c(0x24272D), usualBand = c(0x15181D),
+        )
+    }
+}
+
 val LocalAir = staticCompositionLocalOf { LightAir }
 
 /** The current theme's colours. */
@@ -87,8 +126,8 @@ object Inter {
     val display = FontFamily(Font(R.font.inter_display_semibold, FontWeight.SemiBold))
 }
 
-/** The type tokens. Numbers use tabular figures; text uses the distinct l / I forms; letter spacing 0 everywhere. */
-object AirType {
+/** CLEAR's type tokens. Numbers use tabular figures; text uses the distinct l / I forms; letter spacing 0 everywhere. */
+internal object ClearType {
     private const val NUM = "tnum"
     private const val TXT = "cv05, cv08"
     private fun t(size: Int, line: Int, w: FontWeight, display: Boolean = false, feat: String = TXT) =
@@ -104,12 +143,38 @@ object AirType {
     val titleS = t(18, 24, FontWeight.SemiBold)
     val unit = t(18, 24, FontWeight.Medium, feat = NUM)
     val body = t(16, 24, FontWeight.Normal)
-    val bodyStrong = t(16, 24, FontWeight.Medium, feat = "$TXT, $NUM")
-    val secondary = t(14, 20, FontWeight.Normal, feat = "$TXT, $NUM")
-    val label = t(14, 20, FontWeight.Medium, feat = "$TXT, $NUM")
+    // C-8 (critic round 1): no tnum in the text styles: Inter's tabular hyphen is a wide glyph, so "10-second" or "Wi-Fi"
+    // showed a gap on both sides of the hyphen. Live numbers use [num] / [unit]; [T] keeps hyphens narrow in those too.
+    val bodyStrong = t(16, 24, FontWeight.Medium)
+    val secondary = t(14, 20, FontWeight.Normal)
+    val label = t(14, 20, FontWeight.Medium)
     val nav = t(13, 16, FontWeight.Medium)
     /** Numbers inside body text (values in rows, tables). */
     val num = t(16, 24, FontWeight.Medium, feat = NUM)
+}
+
+/**
+ * The type tokens every screen reads: CLEAR's (Inter) or, while the look is REDLINE (5.0, [LookNow]), REDLINE's (Saira,
+ * RedlineTheme.kt). The look is fixed for a whole composition (the app's root keys on it), so the ~260 screens restyle
+ * with no edits of their own.
+ */
+object AirType {
+    private val r: Boolean get() = LookNow.redline
+    val hero: TextStyle get() = if (r) RlType.hero else ClearType.hero
+    val numXL: TextStyle get() = if (r) RlType.numXL else ClearType.numXL
+    val numL: TextStyle get() = if (r) RlType.numL else ClearType.numL
+    val headline: TextStyle get() = if (r) RlType.headline else ClearType.headline
+    val titleL: TextStyle get() = if (r) RlType.titleL else ClearType.titleL
+    val titleM: TextStyle get() = if (r) RlType.titleM else ClearType.titleM
+    val titleS: TextStyle get() = if (r) RlType.titleS else ClearType.titleS
+    val unit: TextStyle get() = if (r) RlType.unit else ClearType.unit
+    val body: TextStyle get() = if (r) RlType.body else ClearType.body
+    val bodyStrong: TextStyle get() = if (r) RlType.bodyStrong else ClearType.bodyStrong
+    val secondary: TextStyle get() = if (r) RlType.secondary else ClearType.secondary
+    val label: TextStyle get() = if (r) RlType.label else ClearType.label
+    val nav: TextStyle get() = if (r) RlType.nav else ClearType.nav
+    /** Numbers inside body text (values in rows, tables). */
+    val num: TextStyle get() = if (r) RlType.num else ClearType.num
 }
 
 // ---------------------------------------------------------------- spacing, shapes, motion (DESIGN.md 1.4 - 1.6)
@@ -120,14 +185,22 @@ object Space {
     val side = 16.dp
     val cardGap = 12.dp
     val target = 48.dp
+    /** 6.0 row 5: the room under the last card of every scrolling page (a tab or a deeper page), clear of the tab bar. */
+    val endPad = 48.dp
 }
 
+/** Shapes: CLEAR's rounded ones, or REDLINE's cut corners and slanted plates (5.0) while that look is on. */
 object Radius {
-    val sm = RoundedCornerShape(8.dp)
-    val md = RoundedCornerShape(12.dp)
-    val card = RoundedCornerShape(16.dp)
-    val sheet = RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp)
-    val full = RoundedCornerShape(percent = 50)
+    private val csm = RoundedCornerShape(8.dp)
+    private val cmd = RoundedCornerShape(12.dp)
+    private val ccard = RoundedCornerShape(16.dp)
+    private val csheet = RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp)
+    private val cfull = RoundedCornerShape(percent = 50)
+    val sm: Shape get() = if (LookNow.redline) RlShape.sm else csm
+    val md: Shape get() = if (LookNow.redline) RlShape.md else cmd
+    val card: Shape get() = if (LookNow.redline) RlShape.card else ccard
+    val sheet: Shape get() = if (LookNow.redline) RlShape.sheet else csheet
+    val full: Shape get() = if (LookNow.redline) RlShape.lean else cfull
 }
 
 object Motion {
@@ -141,11 +214,19 @@ object Motion {
     const val COUNT = 300
 }
 
-/** DESIGN.md 1.1: Material 3 roles from the tokens; the rest are in [AirColors]. No dynamic colour. */
+/**
+ * DESIGN.md 1.1: Material 3 roles from the tokens; the rest are in [AirColors]. No dynamic colour. 5.0: [look] picks the
+ * look (CLEAR by default, so every render that does not name one stays as it was; the app's root passes the stored one).
+ * REDLINE is dark only and ignores the skins; sunlight mode beats every look (CLEAR's sunlight colours and type).
+ */
 @Composable
-fun AirTheme(dark: Boolean, content: @Composable () -> Unit) {
-    val c = if (dark) DarkAir else LightAir
-    val scheme = if (dark) darkColorScheme(
+fun AirTheme(dark: Boolean, skin: Skin = Skin.CLEAR, sky: SkyPhase? = null, sun: Boolean = false, look: AirLook = AirLook.CLEAR, content: @Composable () -> Unit) {
+    // 6.0 P-51: sunlight mode no longer switches to CLEAR: REDLINE draws in its high-contrast colours (Rl.sun, RedlineSunAir)
+    val eff = look
+    LookNow.look = eff
+    Rl.sun = sun && eff == AirLook.REDLINE
+    val c = if (eff == AirLook.REDLINE) (if (sun) RedlineSunAir else RedlineAir) else airColors(dark || skin == Skin.BLACK, skin, sky, sun)
+    val scheme = if (c.dark) darkColorScheme(
         primary = c.accent, onPrimary = c.onAccent, primaryContainer = c.accentC, onPrimaryContainer = c.onAccentC,
         secondaryContainer = c.accentC, onSecondaryContainer = c.onAccentC,
         background = c.bg, onBackground = c.text, surface = c.surface, onSurface = c.text, surfaceVariant = c.surface2,
@@ -166,7 +247,8 @@ fun AirTheme(dark: Boolean, content: @Composable () -> Unit) {
         bodyLarge = AirType.body, bodyMedium = AirType.secondary, bodySmall = AirType.secondary,
         labelLarge = AirType.bodyStrong, labelMedium = AirType.label, labelSmall = AirType.nav,
     )
-    val shapes = Shapes(small = Radius.sm, medium = Radius.md, large = Radius.card, extraLarge = RoundedCornerShape(28.dp))
+    val shapes = if (eff == AirLook.REDLINE) Shapes(small = RlShape.sm, medium = RlShape.md, large = RlShape.card, extraLarge = RlShape.sheet)
+        else Shapes(small = RoundedCornerShape(8.dp), medium = RoundedCornerShape(12.dp), large = RoundedCornerShape(16.dp), extraLarge = RoundedCornerShape(28.dp))
     MaterialTheme(colorScheme = scheme, typography = type, shapes = shapes) {
         CompositionLocalProvider(LocalAir provides c, content = content)
     }
@@ -176,11 +258,15 @@ fun AirTheme(dark: Boolean, content: @Composable () -> Unit) {
 
 object Fmt {
     private const val MINUS = '−'
-    private const val THIN = ' '
+    private const val THIN = '\u202F' // round 6 C-149: narrow no-break space, so "38 %" never breaks
     private const val DASH = '–'
 
-    /** 47 min, 6 h 27 m: no-break spaces, so a duration never splits over two lines at large text. */
-    fun dur(min: Int): String = if (abs(min) < 60) "$min\u00A0min" else "${min / 60}\u00A0h\u00A0${abs(min % 60)}\u00A0m"
+    /** 47 min, 6 h 27 m, 8 h (P-13: a whole hour has no "0 m"): no-break spaces, so a duration never splits over two lines at large text. */
+    fun dur(min: Int): String = when {
+        abs(min) < 60 -> "$min\u00A0min"
+        min % 60 == 0 -> "${min / 60}\u00A0h"
+        else -> "${min / 60}\u00A0h\u00A0${abs(min % 60)}\u00A0m"
+    }
     fun durS(sec: Long): String = dur((sec / 60).toInt())
     /** 06:18. */
     fun clock(t: LocalTime): String = String.format(Locale.US, "%02d:%02d", t.hour, t.minute)
@@ -204,16 +290,22 @@ object Fmt {
     fun kg(v: Double): String = String.format(Locale.US, "%.1f kg", v)
     /** 61 % (thin space). */
     fun pct(v: Number): String = "${v.toDouble().roundToInt()}$THIN%"
+    /** 4.6 (BACKLOG 8b): a share of a whole in percent; above 0 but rounding to 0 reads "<1 %", never "0 %". */
+    fun share(pctOfWhole: Double): String = if (pctOfWhole > 0 && pctOfWhole.roundToInt() == 0) "<1$THIN%" else pct(pctOfWhole)
     /** 55–61 (en dash, no spaces). */
     fun range(lo: Number, hi: Number, dec: Int = 0): String = "${num(lo.toDouble(), dec)}$DASH${num(hi.toDouble(), dec)}"
     /** A plain number with [dec] decimals and a real minus sign. */
     fun num(v: Double, dec: Int = 0): String {
         val s = if (dec == 0) String.format(Locale.US, "%,d", v.roundToInt()) else String.format(Locale.US, "%,.${dec}f", v)
+        // 5.2 row 16a: a value that rounds to zero never carries a sign ("skin −0.0 °C" on their phone, 15 Dec)
+        if (s.startsWith('-') && s.all { it == '-' || it == '0' || it == '.' || it == ',' }) return s.substring(1)
         return s.replace('-', MINUS)
     }
     /** +3 bpm · −0.2 kg (real minus sign, a plus on gains). */
     fun change(v: Double, dec: Int = 0, unit: String = ""): String {
-        val r = if (dec == 0) v.roundToInt().toDouble() else v
+        // round first, so a change too small to show reads "0.0", never "+0.0" or "−0.0" (4.7)
+        val p = Math.pow(10.0, dec.toDouble())
+        val r = if (dec == 0) v.roundToInt().toDouble() else Math.round(v * p) / p
         val s = when {
             r > 0 -> "+" + num(r, dec)
             r < 0 -> MINUS + num(-r, dec)
@@ -222,13 +314,18 @@ object Fmt {
         return if (unit.isEmpty()) s else "$s $unit"
     }
 
-    /** The vs-usual line: "4 above your usual (74–84)" or "normal for you (55–61)". */
+    /**
+     * The vs-usual line: "4 above your usual (74–84)" or "normal for you (55–61)". 5.2 row 16 (C-48 a): the value and
+     * the band are compared as written ([dec] decimals, YourUsual.side), so a gap that rounds to 0 is "normal for you".
+     */
     fun vsUsual(v: Double, lo: Double, hi: Double, unit: String = "", dec: Int = 0): String {
         val u = if (unit.isEmpty()) "" else " $unit"
         val band = range(lo, hi, dec)
-        return when {
-            v > hi -> "${num(v - hi, dec)}$u above your usual ($band)"
-            v < lo -> "${num(lo - v, dec)}$u below your usual ($band)"
+        val st = YourUsual.step(dec)
+        val g = YourUsual.gap(v, lo, hi, st)
+        return when (YourUsual.side(v, lo, hi, st)) {
+            1 -> "${num(g, dec)}$u above your usual ($band)"
+            -1 -> "${num(g, dec)}$u below your usual ($band)"
             else -> "normal for you ($band)"
         }
     }
@@ -237,18 +334,27 @@ object Fmt {
 /** Status tones (DESIGN.md 4.5): each has a colour pair, an icon shape and always a word. */
 enum class Tone { GOOD, WATCH, LOW, NEUTRAL }
 
-/** The tone of a value against its usual band, for a number where [up] says which way is better (null = neither). */
-fun toneOf(v: Double, lo: Double, hi: Double, up: Boolean?): Tone = when {
-    v in lo..hi -> Tone.GOOD
-    up == null -> Tone.NEUTRAL
-    (v > hi) == up -> Tone.GOOD
-    else -> Tone.WATCH
+/**
+ * The tone of a value against its usual band, for a number where [up] says which way is better (null = neither).
+ * [step]: what the screen rounds the value and band to (5.2 row 16, C-48 a: compared as shown, YourUsual.side); 0 = raw.
+ */
+fun toneOf(v: Double, lo: Double, hi: Double, up: Boolean?, step: Double = 0.0): Tone {
+    val side = YourUsual.side(v, lo, hi, step)
+    return when {
+        side == 0 -> Tone.GOOD
+        up == null -> Tone.NEUTRAL
+        (side > 0) == up -> Tone.GOOD
+        else -> Tone.WATCH
+    }
 }
 
-/** The pill word for a value against its usual band: Normal, Good (better than usual), Watch, or Higher / Lower. */
-fun toneWord(v: Double, lo: Double, hi: Double, up: Boolean?): String = when {
-    v in lo..hi -> "Normal"
-    up == null -> if (v > hi) "Higher" else "Lower"
-    (v > hi) == up -> "Good"
-    else -> "Watch"
+/** The pill word for a value against its usual band: Normal, Good (better than usual), Watch, or Higher / Lower ([step] as [toneOf]). */
+fun toneWord(v: Double, lo: Double, hi: Double, up: Boolean?, step: Double = 0.0): String {
+    val side = YourUsual.side(v, lo, hi, step)
+    return when {
+        side == 0 -> "Normal"
+        up == null -> if (side > 0) "Higher" else "Lower"
+        (side > 0) == up -> "Good"
+        else -> "Watch"
+    }
 }

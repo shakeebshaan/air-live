@@ -177,6 +177,8 @@ class HealthReader(private val ctx: Context) {
     private var slowAt: Instant? = null
     private var slow: Pair<List<Workout>, Map<Kind, List<DayPoint>>> = emptyList<Workout>() to emptyMap()
     private var slowSleeps: List<Sleep> = emptyList()
+    /** Round 4 C-98: the fresh read's newest night end at the last slow read (one re-read per new night, never a loop). */
+    private var slowFor: Instant? = null
     /** 3.1: a workout's measured numbers do not change once synced: aggregated once per session (key: start, end). */
     private val workoutCache = HashMap<Pair<Instant, Instant>, Workout>()
 
@@ -211,6 +213,11 @@ class HealthReader(private val ctx: Context) {
         null
     }
 
+    /** 6.0 C-53 (b): each type's last good rows (a type that fails keeps them for the day) and what the last read could not read. */
+    private val kinds = KindCache()
+    @Volatile var partial: HcPartial? = null
+        private set
+
     /** Drops the cached history and workouts, so the next read fetches them again (Check again, new permissions). */
     fun forget() {
         slowAt = null
@@ -218,38 +225,61 @@ class HealthReader(private val ctx: Context) {
 
     suspend fun read(now: Instant = Instant.now(), zone: ZoneId = ZoneId.systemDefault()): BandDay {
         val dayStart = now.atZone(zone).toLocalDate().atStartOfDay(zone).toInstant()
+        // 4.13 V10: today's totals count from the start of the day you are living (DayClock; midnight unless the day ends later)
+        val lived = DayClock.startOf(DayClock.dayOf(now, zone), zone)
         val recent = now.minus(Duration.ofHours(48))
         val allowed = granted()
         val rows = ArrayList<HcRow>()
         val notAllowed = HashSet<Kind>()
         val unsupported = unsupported()
+        val want = ArrayList<Kind>()
         for ((kind, type) in types) {
             if (kind in unsupported) continue
             if (HealthPermission.getReadPermission(type) !in allowed) {
                 notAllowed += kind
                 continue
             }
+            want += kind
+        }
+        // 6.0 C-53 (b): type by type: one type that fails (a rate limit, a busy service) keeps its rows of the last good
+        // read today and the others still land; only a read where nothing could be read fails as a whole
+        val got = kinds.read(want, now, zone) { kind ->
             val from = when (kind) {
-                in dayKinds -> dayStart
+                in dayKinds -> minOf(dayStart, lived)
                 in monthKinds -> now.minus(Duration.ofDays(30))
                 else -> recent
             }
-            try {
-                for (r in all(type, from, now)) rows += flatten(kind, r)
-            } catch (_: SecurityException) {
-                notAllowed += kind
-            }
+            all(types.getValue(kind), from, now).flatMap { flatten(kind, it) }
         }
-        val day = BandHistory.summarize(rows, dayStart, now, notAllowed, unsupported)
+        rows += got.rows
+        notAllowed += got.notAllowed
+        partial = got.partial
+        val day = BandHistory.summarize(rows, dayStart, now, notAllowed, unsupported, zone).let { d ->
+            // 4.13 V10: the totals from the day's start; 5.2 B12: the 10-minute blocks and the heart minutes too, counted from
+            // that day's midnight (an index reads as its clock time; the minutes before the day's end are the day before's)
+            if (lived == dayStart) d else BandHistory.summarize(rows, lived, now, notAllowed, unsupported, zone).let { l ->
+                // 6.0 C-70 / C-66: last night and this morning's resting rate by the day you lived too (a night that ended
+                // before the day's end belongs to the day before; one that ended after midnight but in this day is its own)
+                d.copy(
+                    steps = l.steps, distanceM = l.distanceM, activeKcal = l.activeKcal, totalKcal = l.totalKcal, floors = l.floors, elevationM = l.elevationM,
+                    restingHr = l.restingHr, sleepMin = l.sleepMin, sleepStart = l.sleepStart, sleepEnd = l.sleepEnd, sleepHeld = l.sleepHeld,
+                    deepMin = l.deepMin, lightMin = l.lightMin, remMin = l.remMin, awakeMin = l.awakeMin, stages = l.stages,
+                )
+            }.let { BandHistory.livedBins(it, rows, DayClock.dayOf(now, zone).atStartOfDay(zone).toInstant(), lived, now) }
+        }
         val source = day.source ?: return day
-        val last = slowAt
-        if (last == null || Duration.between(last, now) > SLOW_EVERY || now.isBefore(last)) {
+        // round 4 C-98: a night the fresh 48-h read already shows but the kept 31 nights do not (it synced after the last
+        // slow read) re-reads them now, once per night, so last night's sleep debt and the 7-night chart agree at once
+        if (HcSlow.due(slowAt, now, SLOW_EVERY, day.sleepEnd, slowSleeps.map { it.end }, slowFor)) {
             // a failure here keeps the last good history instead of blanking the whole screen
             try {
                 slow = workouts(source, now, allowed) to trends(source, now, zone, allowed, unsupported)
                 slowSleeps = sleeps(source, now, zone, allowed)
                 slowAt = now
+                slowFor = day.sleepEnd
                 slowError = null
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                throw e // 6.0 C-69: the read's 60 s ran out: the whole read fails, the last good history stays
             } catch (e: Exception) {
                 slowError = "${e.javaClass.simpleName}: ${e.message?.take(120)}"
             }
@@ -277,7 +307,11 @@ class HealthReader(private val ctx: Context) {
             if (staged) st(SleepSessionRecord.STAGE_TYPE_DEEP) else null,
             if (staged) st(SleepSessionRecord.STAGE_TYPE_LIGHT) else null,
             if (staged) st(SleepSessionRecord.STAGE_TYPE_REM) else null,
-            if (r.stages.isEmpty()) null else st(SleepSessionRecord.STAGE_TYPE_AWAKE, SleepSessionRecord.STAGE_TYPE_AWAKE_IN_BED),
+            // round 6 C-149: the rule Last night uses (BandHistory.awakeOf: a "sleeping"-only night's gaps are awake)
+            BandHistory.awakeOf(
+                r.stages.any { it.stage in stageKind }, st(SleepSessionRecord.STAGE_TYPE_AWAKE, SleepSessionRecord.STAGE_TYPE_AWAKE_IN_BED),
+                Duration.between(r.startTime, r.endTime).toMinutes().toInt(), slept,
+            ),
         )
     }
 
@@ -314,7 +348,8 @@ class HealthReader(private val ctx: Context) {
         }
         if (sums.isNotEmpty()) {
             client.aggregateGroupByPeriod(
-                AggregateGroupByPeriodRequest(sums, TimeRangeFilter.between(fromDay.atStartOfDay(), toDay.atStartOfDay()), Period.ofDays(1), setOf(DataOrigin(source))),
+                // 4.13 V10: each day's slice starts at the day's end hour (DayClock; midnight unless the day ends later)
+                AggregateGroupByPeriodRequest(sums, TimeRangeFilter.between(DayClock.startLocal(fromDay), DayClock.startLocal(toDay)), Period.ofDays(1), setOf(DataOrigin(source))),
             ).forEach { g ->
                 val d = g.startTime.toLocalDate()
                 upd(d) { r ->
@@ -372,7 +407,8 @@ class HealthReader(private val ctx: Context) {
             if (can(ElevationGainedRecord::class, allowed)) add(ElevationGainedRecord.ELEVATION_GAINED_TOTAL)
         }
         if (sums.isNotEmpty()) {
-            client.aggregateGroupByPeriod(AggregateGroupByPeriodRequest(sums, TimeRangeFilter.between(first.atStartOfDay(), last.plusDays(1).atStartOfDay()), Period.ofDays(1), origin)).forEach { g ->
+            // 4.13 V10: each day's slice starts at the day's end hour (DayClock; midnight unless the day ends later)
+            client.aggregateGroupByPeriod(AggregateGroupByPeriodRequest(sums, TimeRangeFilter.between(DayClock.startLocal(first), DayClock.startLocal(last.plusDays(1))), Period.ofDays(1), origin)).forEach { g ->
                 val steps = g.result[StepsRecord.COUNT_TOTAL]?.toInt()?.takeIf { it > 0 }
                 val dist = g.result[DistanceRecord.DISTANCE_TOTAL]?.inMeters?.takeIf { it > 0 }
                 val kcal = g.result[TotalCaloriesBurnedRecord.ENERGY_TOTAL]?.inKilocalories?.takeIf { it > 0 }
@@ -429,12 +465,16 @@ class HealthReader(private val ctx: Context) {
         }
         // the day lines also carry what the minutes say (wear, beats, stress, walking)
         val byDay = minutes.associateBy { it.date }
+        // 4.13 V10: the sums over the day you lived (DayClock); its last day runs into the next month's first hours
+        val next = if (DayClock.endMin != 0 && last.isBefore(today)) minutes(last.plusDays(1), zone, source) else null
+        val dayMins: (LocalDate) -> Minutes? = { d -> if (next != null && d == next.date) next else byDay[d] }
         val recs = out.values.map { r ->
-            val mm = byDay[r.date] ?: return@map r
-            val dv = DayMath.derive(mm, r.rest, listOfNotNull(r.night) + r.naps, zone)
+            val mm = DayClock.lived(r.date, zone, dayMins) ?: return@map r
+            val dv = DayMath.derive(mm, r.rest, listOfNotNull(r.night) + r.naps, zone, DayClock.startOf(r.date, zone))
             r.copy(wear = dv.wear, beats = dv.beats, stress = dv.stress, walkSteps = dv.walkSteps, walkBeats = dv.walkBeats, hrAvg = dv.hrAvg)
-        } + minutes.filter { it.date !in out }.map { mm ->
-            val dv = DayMath.derive(mm, null, emptyList(), zone)
+        } + minutes.filter { it.date !in out }.map { m0 ->
+            val mm = DayClock.lived(m0.date, zone, dayMins) ?: m0
+            val dv = DayMath.derive(mm, null, emptyList(), zone, DayClock.startOf(m0.date, zone))
             DayRec(mm.date, wear = dv.wear, beats = dv.beats, walkSteps = dv.walkSteps, walkBeats = dv.walkBeats, hrAvg = dv.hrAvg)
         }
         MonthData(m, recs.sortedBy { it.date }, minutes, records)
@@ -539,6 +579,75 @@ class HealthReader(private val ctx: Context) {
 
     private fun can(type: KClass<out Record>, allowed: Set<String>) = HealthPermission.getReadPermission(type) in allowed
 
+    /**
+     * 4.8 R8 / R11: the band's own calorie records between [from] and [to] (active and total, the band's app only), oldest
+     * first. Health Connect keeps them as blocks of a few minutes each, so they line up with the band's minutes.
+     */
+    suspend fun bandKcal(source: String, from: Instant, to: Instant): List<HcRow> = hcCall {
+        val allowed = granted()
+        val out = ArrayList<HcRow>()
+        if (can(ActiveCaloriesBurnedRecord::class, allowed)) all(ActiveCaloriesBurnedRecord::class, from, to)
+            .filter { it.metadata.dataOrigin.packageName == source }.mapTo(out) { HcRow(Kind.ACTIVE_KCAL, source, it.startTime, it.endTime, it.energy.inKilocalories) }
+        if (can(TotalCaloriesBurnedRecord::class, allowed)) all(TotalCaloriesBurnedRecord::class, from, to)
+            .filter { it.metadata.dataOrigin.packageName == source }.mapTo(out) { HcRow(Kind.TOTAL_KCAL, source, it.startTime, it.endTime, it.energy.inKilocalories) }
+        // R8: the band's floors, so a flight of stairs can be priced (none when the band writes no floors)
+        if (can(FloorsClimbedRecord::class, allowed)) all(FloorsClimbedRecord::class, from, to)
+            .filter { it.metadata.dataOrigin.packageName == source }.mapTo(out) { HcRow(Kind.FLOORS, source, it.startTime, it.endTime, it.floors) }
+        out.sortedBy { it.start }
+    }
+
+    /**
+     * 4.9: the band's sleep sessions ending between [from] and [to], oldest first, each with its stage runs in order (stage 0
+     * awake or awake in bed, 1 REM, 2 light, 3 deep; [StageRun] as the heart graph keeps them; "sleeping" without a stage and
+     * out of bed are left out). A session the band shared without stages has an empty list. Read only (the sleep read has
+     * been asked since 1.0); empty when it is not granted.
+     */
+    suspend fun nightStages(source: String, from: Instant, to: Instant): List<NightRuns> = hcCall {
+        val allowed = granted()
+        if (!can(SleepSessionRecord::class, allowed)) return@hcCall emptyList()
+        all(SleepSessionRecord::class, from.minus(Duration.ofHours(24)), to).filter { it.metadata.dataOrigin.packageName == source && !it.endTime.isBefore(from) && !it.endTime.isAfter(to) }
+            .sortedBy { it.startTime }
+            .map { r ->
+                val runs = r.stages.mapNotNull { st ->
+                    val k = when (st.stage) {
+                        SleepSessionRecord.STAGE_TYPE_AWAKE, SleepSessionRecord.STAGE_TYPE_AWAKE_IN_BED -> 0
+                        SleepSessionRecord.STAGE_TYPE_REM -> 1
+                        SleepSessionRecord.STAGE_TYPE_LIGHT -> 2
+                        SleepSessionRecord.STAGE_TYPE_DEEP -> 3
+                        else -> return@mapNotNull null
+                    }
+                    StageRun(st.startTime.toEpochMilli(), st.endTime.toEpochMilli(), k)
+                }.sortedBy { it.fromMs }
+                NightRuns(r.startTime.toEpochMilli(), r.endTime.toEpochMilli(), runs)
+            }
+    }
+
+    /** 4.9 P10: the band's blood oxygen readings (%) between [from] and [to], oldest first; empty when not granted. */
+    suspend fun spo2(source: String, from: Instant, to: Instant): List<HcRow> = hcCall {
+        val allowed = granted()
+        if (!can(OxygenSaturationRecord::class, allowed)) return@hcCall emptyList()
+        all(OxygenSaturationRecord::class, from, to).filter { it.metadata.dataOrigin.packageName == source }
+            .map { HcRow(Kind.SPO2, source, it.time, it.time, it.percentage.value) }.sortedBy { it.start }
+    }
+
+    /**
+     * 4.8: weigh-ins, body fat, height, water and food records from ANY app (a smart scale, a food or water logger) between
+     * [from] and [to]; a type without its read permission comes back null. Read only; nothing is kept by this call.
+     */
+    suspend fun scaleFood(from: Instant, to: Instant): ScaleFoodRows = hcCall {
+        val allowed = granted()
+        fun o(r: Record) = r.metadata.dataOrigin.packageName
+        val food = if (can(NutritionRecord::class, allowed)) all(NutritionRecord::class, from, to) else null
+        ScaleFoodRows(
+            weights = if (can(WeightRecord::class, allowed)) all(WeightRecord::class, from, to).map { TimedVal(it.time, it.weight.inKilograms, o(it)) } else null,
+            fats = if (can(BodyFatRecord::class, allowed)) all(BodyFatRecord::class, from, to).map { TimedVal(it.time, it.percentage.value, o(it)) } else null,
+            heights = if (can(HeightRecord::class, allowed)) all(HeightRecord::class, from, to).map { TimedVal(it.time, it.height.inMeters * 100, o(it)) } else null,
+            water = if (can(HydrationRecord::class, allowed)) all(HydrationRecord::class, from, to).map { TimedVal(it.startTime, it.volume.inLiters, o(it)) } else null,
+            protein = food?.mapNotNull { r -> r.protein?.inGrams?.let { TimedVal(r.startTime, it, o(r)) } },
+            foodKcal = food?.mapNotNull { r -> r.energy?.inKilocalories?.let { TimedVal(r.startTime, it, o(r)) } },
+        )
+    }
+
     /** The band's workouts of the last 7 days (newest first, at most 10), each with what the band measured during it. */
     private suspend fun workouts(source: String, now: Instant, allowed: Set<String>): List<Workout> {
         if (!can(ExerciseSessionRecord::class, allowed)) return emptyList()
@@ -550,10 +659,11 @@ class HealthReader(private val ctx: Context) {
             if (can(TotalCaloriesBurnedRecord::class, allowed)) add(TotalCaloriesBurnedRecord.ENERGY_TOTAL)
         }
         // 3.1: 30 days (F14, F22, F27); the WORKOUTS card still lists the last 7
-        return all(ExerciseSessionRecord::class, now.minus(Duration.ofDays(30)), now)
+        // 6.0 C-111: Insights.helps treats the days outside this read as unknown
+        return all(ExerciseSessionRecord::class, now.minus(Duration.ofDays(Insights.WORKOUT_DAYS)), now)
             .filter { it.metadata.dataOrigin.packageName == source }
             .sortedByDescending { it.startTime }
-            .take(40)
+            .take(Insights.WORKOUT_CAP)
             .map { s ->
                 val key = s.startTime to s.endTime
                 // a session that ended over an hour ago is settled: its numbers are kept, not aggregated again
@@ -589,7 +699,8 @@ class HealthReader(private val ctx: Context) {
             val groups = client.aggregateGroupByPeriod(
                 AggregateGroupByPeriodRequest(
                     sums.values.map { it.second }.toSet(),
-                    TimeRangeFilter.between(today.minusDays(29).atStartOfDay(), now.atZone(zone).toLocalDateTime()),
+                    // 4.13 V10: each day's slice starts at the day's end hour (DayClock; midnight unless the day ends later)
+                    TimeRangeFilter.between(DayClock.startLocal(DayClock.dayOf(now, zone).minusDays(29)), now.atZone(zone).toLocalDateTime()),
                     Period.ofDays(1),
                     setOf(DataOrigin(source)),
                 ),
@@ -630,7 +741,7 @@ class HealthReader(private val ctx: Context) {
                 else r.stages.filter { it.stage in asleep }.sumOf { Duration.between(it.startTime, it.endTime).toMinutes() }
                 listOf(HcRow(kind, o, r.startTime, r.endTime, mins.toDouble())) +
                     r.stages.mapNotNull { st ->
-                        stageKind[st.stage]?.let { HcRow(it, o, st.startTime, st.endTime, Duration.between(st.startTime, st.endTime).toMinutes().toDouble()) }
+                        stageKind[st.stage]?.let { HcRow(it, o, st.startTime, st.endTime, Duration.between(st.startTime, st.endTime).toMinutes().toDouble(), of = r.startTime) }
                     }
             }
             is SkinTemperatureRecord ->
@@ -688,5 +799,20 @@ class HealthReader(private val ctx: Context) {
         ExerciseSessionRecord.EXERCISE_TYPE_TENNIS -> "tennis"
         ExerciseSessionRecord.EXERCISE_TYPE_MARTIAL_ARTS -> "martial arts"
         else -> "workout"
+    }
+}
+
+/**
+ * Round 4 C-98: when the slow part of a read (the 31 nights, the 30-day history, the week's workouts) is read again. Every
+ * [every] (15 min), as before; and at once when the fresh 48-h read shows a night ([freshEnd]) that ends after every kept
+ * night ([keptEnds]): it synced after the last slow read, and without this the 7-night chart (fresh) showed it while the
+ * sleep debt (kept nights) left it out for up to 15 minutes. [doneFor] = the fresh night the last slow read was made for,
+ * so a night the slow read cannot see (another app's, no permission) costs one extra read, not one every minute.
+ */
+internal object HcSlow {
+    fun due(last: Instant?, now: Instant, every: Duration, freshEnd: Instant?, keptEnds: List<Instant>, doneFor: Instant?): Boolean {
+        if (last == null || Duration.between(last, now) > every || now.isBefore(last)) return true
+        if (freshEnd == null || freshEnd == doneFor) return false
+        return keptEnds.none { !it.isBefore(freshEnd) }
     }
 }

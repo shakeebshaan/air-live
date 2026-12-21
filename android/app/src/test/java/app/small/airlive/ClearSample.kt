@@ -10,7 +10,12 @@ import java.time.YearMonth
 
 /** 3.4's screens on the made-up three-year history (Sample34): the history views, a past day, the DATA decks. */
 internal object Hist34 {
-    val base: UiState = Sample32.ui.copy(connected = true, hrStaleS = 0, batteryPct = 71)
+    // 6.0 row 8 (P-44): the one coherent sample day (Sample60)
+    // round 4 P-65: the stored sleep scores, as the phone keeps them (SLEEP's usual score range reads them)
+    // round 7 P-123 (3): Sleep rhythm's worst night of the week reads that same store, its last 8 weeks, as
+    // ExperimentsAndroid hands it over (exp.scores), so the rhythm page never says the scores SLEEP shows are not kept
+    val base: UiState = Sample60.coherent(Sample32.ui.copy(connected = true, hrStaleS = 0, batteryPct = 71)).copy(sleepScores = SeriesData.sleepScores(Sample34.scores))
+        .let { b -> b.copy(out = b.out.copy(exp = b.out.exp.copy(scores = b.sleepScores.filterKeys { !it.isBefore(Sample34.today.minusDays(WorstNight.WEEKS * 7L)) }))) }
     private val cache = HashMap<String, SeriesData>()
     private val insCache = HashMap<LocalDate, Ins>()
     val keys: List<String> = Metrics.all.map { it.key }.filter { k -> runCatching { data(k) }.isSuccess }
@@ -21,7 +26,10 @@ internal object Hist34 {
     fun ins(d: LocalDate): Ins = insCache.getOrPut(d) {
         val upTo = Sample34.days.filter { !it.date.isAfter(d) }
         val w = (0L..ScoreHistory.MIN_WINDOW).mapNotNull { k -> d.minusDays(k).let { x -> Sample34.minutes(x)?.let { x to it } } }.toMap()
-        Insights.compute(InsIn(upTo, w, ScoreHistory.endOf(d, Sample34.zone), Sample34.zone, Sample34.zones, 480))
+        // 6.0 C-79: as HistCtl.pastIns builds a past day: over (its 7 days end on it), with the workouts known by its end
+        val end = ScoreHistory.endOf(d, Sample34.zone)
+        val ws = (base.history?.workouts.orEmpty() + base.insight?.workouts?.items?.map { it.w }.orEmpty()).distinctBy { it.start }.filter { !it.start.isAfter(end) }
+        Insights.compute(InsIn(upTo, w, end, Sample34.zone, Sample34.zones, 480, ws, past = true))
     }
 
     fun inputs(key: String, d: LocalDate): Pair<LocalDate, List<Part>>? = when (key) {
@@ -81,7 +89,7 @@ internal fun sampleRr(bpm: Int): IntArray {
 /** Every permission on at Android 15 with Setup seen: what most renders show. */
 internal object CS {
     val snap: PermSnapshot = allOn(35)
-    val ui: UiState = Hist34.ui().copy(setup = SetupUi(snap = snap, seen = true))
+    val ui: UiState = Hist34.ui().copy(setup = SetupUi(snap = snap, seen = true), heartToday = SampleHeart.day(SampleHeart.today), live3 = SampleHeart.live3)
     /** The same with a number's history open (and its inputs on [inputsAt] for a score). */
     fun hist(key: String, inputsAt: LocalDate? = null, viewDay: LocalDate? = null): UiState = Hist34.ui(key, inputsAt, viewDay).copy(setup = ui.setup)
 }

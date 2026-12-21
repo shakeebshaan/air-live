@@ -27,9 +27,25 @@ object Sample31 {
     private fun runDay(d: LocalDate) = d == today || (seed(d) % 3 == 0 && d.dayOfWeek != DayOfWeek.SUNDAY)
     private fun weekend(d: LocalDate) = d.dayOfWeek == DayOfWeek.SATURDAY || d.dayOfWeek == DayOfWeek.SUNDAY
 
+    /**
+     * Round 5 P-89: one story per day. The evening run the phone's trail caught at 18:50 (Sample32 draws it) on a day the
+     * band logged no workout: its seconds, else null. Its minutes are in the band's day too, so WORKOUTS counts them.
+     */
+    internal fun trailRunSecs(d: LocalDate): Int? {
+        val k = (today.toEpochDay() - d.toEpochDay()).toInt()
+        return if (k in 1..13 && k % 2 == 0 && !runDay(d)) 1800 - k * 12 else null
+    }
+
+    /** Round 5 P-89: the recovery taken at 19:30 on [d] (Sample3.recoveries), whose effort the band's minutes carry. */
+    private fun recoveryOn(d: LocalDate): RecoveryResult? = Sample3.recoveries.firstOrNull { Instant.ofEpochSecond(it.at).atZone(zone).toLocalDate() == d }
+
+    // P-10 (critic round 1): today's resting heart rate and last night are the band day's own (Sample.history), so the
+    // Heart and Sleep tabs (the day) and Trends and the dashboard (the history) read one record and show one value
     private fun rest(d: LocalDate): Double {
+        if (d == today) return Sample.history.restingHr!!.toDouble()
         val k = seed(d)
-        return 58 + 2.2 * sin(k / 9.0) + 2.0 * (noise(k) - 0.5) - java.time.temporal.ChronoUnit.DAYS.between(LocalDate.of(2025, 11, 1), d) * 0.004 + (if (d in offDays) 7.0 else 0.0)
+        // round 4 P-73: whole bpm, as the band writes a resting rate (a decimal one never matched the header's rounding)
+        return Math.round(58 + 2.2 * sin(k / 9.0) + 2.0 * (noise(k) - 0.5) - java.time.temporal.ChronoUnit.DAYS.between(LocalDate.of(2025, 11, 1), d) * 0.004 + (if (d in offDays) 7.0 else 0.0)).toDouble()
     }
     private fun hrv(d: LocalDate): Double {
         val k = seed(d)
@@ -38,6 +54,9 @@ object Sample31 {
 
     /** The night that ended on [d]: in bed from about 23:00 (an hour later on weekend nights), 6.5-8 h. */
     private fun night(d: LocalDate): Sleep {
+        if (d == today) Sample.history.let { b ->
+            return Sleep(b.sleepStart!!, b.sleepEnd!!, b.sleepMin!!, b.deepMin, b.lightMin, b.remMin, b.awakeMin)
+        }
         val k = seed(d)
         val prev = d.minusDays(1)
         val late = if (prev.dayOfWeek == DayOfWeek.FRIDAY || prev.dayOfWeek == DayOfWeek.SATURDAY) 55 else 0
@@ -79,10 +98,30 @@ object Sample31 {
                 i in 20 * 60 + 5 until 20 * 60 + 45 && seed(d) % 4 != 0 -> {} // the band on its charger
                 runDay(d) && i in 18 * 60 until 18 * 60 + 40 -> {
                     val f = (i - 18 * 60) / 40.0
-                    hr[i] = (128 + 36 * (1 - exp(-f * 5)) + 8 * sin(f * 9) + 4 * z).roundToInt()
+                    // 6.0 P-44: never above the run's own high (the workout's 171), so the route and the graph agree
+                    hr[i] = (128 + 36 * (1 - exp(-f * 5)) + 8 * sin(f * 9) + 4 * z).roundToInt().coerceAtMost(171)
                     st[i] = 158 + (z * 12).toInt()
                 }
                 runDay(d) && i in 18 * 60 + 40 until 18 * 60 + 44 -> hr[i] = (160 - (i - 18 * 60 - 40) * 11 + 3 * z).roundToInt()
+                // round 5 P-89: today the user walked home after the run (18:44 to 18:58) and has sat since 18:58 (Sample60.STILL_MIN)
+                d == today && i in 18 * 60 + 44 until 18 * 60 + 58 -> { hr[i] = (96 + 6 * z).roundToInt(); st[i] = 100 + (z * 16).toInt() }
+                d == today && i >= 18 * 60 + 58 -> hr[i] = (Sample60.CALM - 2 + 4 * z).roundToInt()
+                // round 5 P-89: the trail's run (Sample32's loop: 128 bpm rising by 40) and the recovery test's effort
+                trailRunSecs(d)?.let { i in 18 * 60 + 50 until 18 * 60 + 50 + it / 60 } == true -> {
+                    val f = (i - 18 * 60 - 50) * 60.0 / trailRunSecs(d)!!
+                    hr[i] = (128 + 40 * f + 4 * z).roundToInt()
+                    st[i] = 150 + (z * 12).toInt()
+                }
+                recoveryOn(d)?.let { i in 19 * 60 + 22 until 19 * 60 + 33 } == true -> {
+                    val r = recoveryOn(d)!!
+                    hr[i] = when {
+                        i < 19 * 60 + 30 -> r.peak - 3 * (19 * 60 + 29 - i)
+                        i == 19 * 60 + 30 -> r.peak - r.drop60 / 2
+                        i == 19 * 60 + 31 -> r.peak - r.drop60
+                        else -> r.peak - r.drop120
+                    }
+                    if (i < 19 * 60 + 30) st[i] = 160 + (z * 10).toInt()
+                }
                 (wd && (i in 8 * 60 + 5 until 8 * 60 + 35 || i in 17 * 60 + 20 until 17 * 60 + 50)) || (!wd && i in 10 * 60 until 11 * 60 + 10) -> {
                     hr[i] = (98 + 9 * z).roundToInt()
                     st[i] = 104 + (z * 22).toInt()
@@ -131,6 +170,8 @@ object Sample31 {
         t[Kind.STEPS] = t.getValue(Kind.STEPS).map { if (it.date == today.minusDays(4)) it.copy(value = 23_400.0) else it }
         t[Kind.FOOD_KCAL] = (29 downTo 1).filter { it % 2 == 0 || it < 6 }.map { DayPoint(today.minusDays(it.toLong()), 2150 + 300 * noise(it + 40)) }
         t[Kind.WEIGHT] = (4 downTo 0).map { DayPoint(today.minusDays(it * 7L), 70.4 - (4 - it) * 0.12) }
+        // round 5 P-89 (3): the band's calories a day are the day records' (one source: Energy's 30 days = Week against week's)
+        t[Kind.TOTAL_KCAL] = days.filter { it.date.isBefore(today) && !it.date.isBefore(today.minusDays(30)) }.mapNotNull { r -> r.kcal?.let { DayPoint(r.date, it) } }
     }
 
     val ins: Ins = Insights.compute(

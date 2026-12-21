@@ -31,7 +31,8 @@ object Sample34 {
     /** Days before 3.1's first sample day (where its own formulas take over, so the seam is smooth). */
     private val seam = LocalDate.of(2025, 11, 1)
     private fun before(d: LocalDate) = java.time.temporal.ChronoUnit.DAYS.between(d, seam).toDouble()
-    private fun rest(d: LocalDate) = 58 + 2.2 * sin(seed(d) / 9.0) + 2.0 * (noise(seed(d)) - 0.5) + 0.004 * before(d) - 1.2 * (season(d) - season(seam))
+    // round 4 P-73: whole bpm, as the band writes a resting rate
+    private fun rest(d: LocalDate): Double = Math.round(58 + 2.2 * sin(seed(d) / 9.0) + 2.0 * (noise(seed(d)) - 0.5) + 0.004 * before(d) - 1.2 * (season(d) - season(seam))).toDouble()
     private fun night(d: LocalDate): Sleep {
         val k = seed(d)
         val late = if (d.minusDays(1).dayOfWeek in setOf(DayOfWeek.FRIDAY, DayOfWeek.SATURDAY)) 50 else 0

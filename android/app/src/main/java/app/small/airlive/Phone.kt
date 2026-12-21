@@ -54,6 +54,7 @@ import java.time.Instant
 import java.time.LocalDate
 import java.time.ZoneId
 import java.util.Locale
+import kotlin.math.abs
 import kotlin.math.log10
 import kotlin.math.max
 import kotlin.math.min
@@ -73,7 +74,7 @@ object PhoneLog {
 
     @Synchronized
     fun add(ctx: Context, name: String, line: String) {
-        try { file(ctx, name).appendText(line.replace("\n", " ") + "\n") } catch (_: Exception) {}
+        try { file(ctx, name).zAppend(line.replace("\n", " ") + "\n") } catch (_: Exception) {}
     }
 
     /** Lines of the last [days] days (older ones are dropped from the file now and then). */
@@ -82,9 +83,9 @@ object PhoneLog {
         val f = file(ctx, name)
         if (!f.exists()) return emptyList()
         val keep = System.currentTimeMillis() - days * 86_400_000L
-        val all = try { f.readLines() } catch (_: Exception) { return emptyList() }
+        val all = try { f.zLines() } catch (_: Exception) { return emptyList() }
         val rows = all.map { it.split(',') }.filter { (it.firstOrNull()?.toLongOrNull() ?: 0) >= keep }
-        if (rows.size < all.size - 200) try { f.writeText(rows.joinToString("") { it.joinToString(",") + "\n" }) } catch (_: Exception) {}
+        if (rows.size < all.size - 200) try { f.zWrite(rows.joinToString("") { it.joinToString(",") + "\n" }) } catch (_: Exception) {}
         return rows
     }
 }
@@ -111,6 +112,19 @@ data class Charge(val from: Long, val to: Long?, val fromPct: Int, val night: Bo
 data class BedLog(val t: Long, val lux: Float?, val db: Float?)
 
 object PhoneMath {
+    /** 6.0 C-138: Undo takes back today's last tap only. The log without it, or null when today has none (an earlier day's tap is never dropped). */
+    fun undoToday(h: List<Pair<Long, String>>, today: LocalDate, zone: ZoneId, end: Int = DayClock.endMin): List<Pair<Long, String>>? {
+        val i = h.indices.filter { DayClock.dayOfMs(h[it].first, zone, end) == today }.maxByOrNull { h[it].first } ?: return null
+        return h.filterIndexed { j, _ -> j != i }
+    }
+
+    /** Round 5 C-121: the bedroom chart shows one night, the last run of readings (a gap over [gapMs] starts a new run), not whatever the last 20 h hold. */
+    fun lastRun(log: List<BedLog>, gapMs: Long = 2 * 3_600_000L): List<BedLog> {
+        val l = log.sortedBy { it.t }
+        val cut = (1 until l.size).lastOrNull { l[it].t - l[it - 1].t > gapMs } ?: 0
+        return l.drop(cut)
+    }
+
     /** Screen-on stretches from the screen on and off events (an open one ends at [now]). */
     fun screenOn(ev: List<UseEv>, now: Long): List<Span> {
         val out = ArrayList<Span>()
@@ -151,6 +165,37 @@ object PhoneMath {
         // lights out: the end of the last screen use in the first 3 hours of the night (else the night's start)
         val lo = screen.filter { it.to > s && it.from < s + 3 * 3_600_000L }.maxOfOrNull { min(it.to, e) } ?: s
         NightUse(d, before, after, hour, n.deep, inBed, lo, s)
+    }
+
+    /** 6.0 C-112: nights the screen-and-deep-sleep link needs before it is tested. */
+    const val LINK_NIGHTS = 20
+
+    /**
+     * 6.0 C-112: the phone holds about 8 days of screen events, so each night's hour before bed and deep sleep is kept
+     * ("date:minutes:deep;..." in the phone's prefs) for 60 days; the nights just worked out replace kept ones.
+     */
+    fun keepNights(old: String?, fresh: List<NightUse>, today: LocalDate): Map<LocalDate, Pair<Int, Int>> {
+        val m = java.util.TreeMap<LocalDate, Pair<Int, Int>>()
+        old?.split(';')?.forEach { e ->
+            val f = e.split(':')
+            if (f.size == 3) runCatching { m[LocalDate.parse(f[0])] = f[1].toInt() to f[2].toInt() }
+        }
+        fresh.forEach { n -> n.deep?.let { m[n.date] = n.hourBefore to it } }
+        return m.filterKeys { !it.isBefore(today.minusDays(60)) && !it.isAfter(today) }
+    }
+
+    fun nightsText(m: Map<LocalDate, Pair<Int, Int>>): String = m.entries.joinToString(";") { "${it.key}:${it.value.first}:${it.value.second}" }
+
+    /**
+     * 6.0 C-112: screen minutes in the hour before bed against deep sleep: Pearson r and its two-sided p (t-test of r on
+     * n - 2 degrees of freedom); null under [LINK_NIGHTS] nights or with no spread.
+     */
+    fun deepLink(nights: Collection<Pair<Int, Int>>): Pair<Double, Double>? {
+        if (nights.size < LINK_NIGHTS) return null
+        val r = pearson(nights.map { it.first.toDouble() }, nights.map { it.second.toDouble() })?.coerceIn(-1.0, 1.0) ?: return null
+        val n = nights.size
+        val p = if (abs(r) >= 1.0) 0.0 else Chance.tTwoSided(r * sqrt((n - 2) / (1 - r * r)), (n - 2).toDouble())
+        return r to p
     }
 
     /** E3: the band's heart rate (synced minutes) while each app was in front; apps with 10+ minutes of readings. */
@@ -349,6 +394,20 @@ object Flags {
      * sideloaded APK that declares one. Turning it on also needs the NotifListener service entry back in the manifest.
      */
     const val NOTIFICATION_ACCESS = false
+
+    /**
+     * 4.15 (sent before the critic loop is flushed: only finished features): V11 Hindi, Telugu or Urdu is not finished
+     * (about half the screen words, no sentences built around numbers), so the language choice is hidden and the app draws
+     * English whatever a kept choice says. The code and the tables stay; 4.16 turns this back on.
+     */
+    const val LANGUAGES = false
+
+    /**
+     * 4.15: V10 your day ends when you say was not finished (the heart graph, today's minutes and the fat-loss day stayed on
+     * midnight), so the "Your day ends at" setting was hidden and every day ran midnight to midnight whatever a kept choice
+     * said. 5.2 (rows 13 to 15: B10 to B12) moved them to the day's end, so it is on again: Settings > Your body and goals.
+     */
+    const val DAY_END = true
 }
 
 /** E13 without notification access: the system's current Do Not Disturb filter, noted when it differs from the last one noted. */
@@ -438,16 +497,24 @@ class BedroomService : Service(), SensorEventListener {
     @SuppressLint("MissingPermission") // RECORD_AUDIO is checked first
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         if (intent?.action == STOP) { stop(); return START_NOT_STICKY }
-        if (checkSelfPermission(Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) { stopSelf(); return START_NOT_STICKY }
         NotificationManagerCompat.from(this).createNotificationChannel(
             NotificationChannelCompat.Builder(CHANNEL, NotificationManagerCompat.IMPORTANCE_LOW).setName("Bedroom check").setDescription("Light and loudness numbers through the night").build(),
         )
+        if (checkSelfPermission(Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) {
+            // critic C-1: the microphone was taken back between the tap and the start. Before Android 14 a foreground
+            // start with no type is allowed, so go foreground first (stopping before it ends the app); on 14+ the
+            // microphone type itself needs the permission, so the tap checks it first (PhoneCmd.Bedroom)
+            if (Build.VERSION.SDK_INT < 34) try { ServiceCompat.startForeground(this, ID, NotificationCompat.Builder(this, CHANNEL).setSmallIcon(R.drawable.ic_still).setSilent(true).build(), 0) } catch (_: Exception) {}
+            stop()
+            return START_NOT_STICKY
+        }
         val stopPi = PendingIntent.getService(this, 41, Intent(this, BedroomService::class.java).setAction(STOP), PendingIntent.FLAG_IMMUTABLE)
         val n = NotificationCompat.Builder(this, CHANNEL).setSmallIcon(R.drawable.ic_still).setContentTitle("Bedroom check on")
             .setContentText("Light and loudness numbers only; no sound is kept").setOngoing(true).setSilent(true).addAction(0, "Stop", stopPi).build()
         try {
             ServiceCompat.startForeground(this, ID, n, if (Build.VERSION.SDK_INT >= 30) 128 else 0) // FOREGROUND_SERVICE_TYPE_MICROPHONE
         } catch (_: Exception) { stopSelf(); return START_NOT_STICKY }
+        if (!running) Pwr.on(this, PwrPart.FGS_BEDROOM)
         running = true
         (getSystemService(SENSOR_SERVICE) as SensorManager).let { sm -> sm.getDefaultSensor(Sensor.TYPE_LIGHT)?.let { sm.registerListener(this, it, SensorManager.SENSOR_DELAY_NORMAL) } }
         main.removeCallbacks(sample)
@@ -487,12 +554,13 @@ class BedroomService : Service(), SensorEventListener {
         try { (getSystemService(SENSOR_SERVICE) as SensorManager).unregisterListener(this) } catch (_: Exception) {}
         try { rec?.release() } catch (_: Exception) {}
         rec = null
+        if (running) Pwr.off(this, PwrPart.FGS_BEDROOM)
         running = false
         try { stopForeground(STOP_FOREGROUND_REMOVE) } catch (_: Exception) {}
         stopSelf()
     }
 
-    override fun onDestroy() { main.removeCallbacks(sample); try { rec?.release() } catch (_: Exception) {}; running = false; super.onDestroy() }
+    override fun onDestroy() { main.removeCallbacks(sample); try { rec?.release() } catch (_: Exception) {}; if (running) Pwr.off(this, PwrPart.FGS_BEDROOM); running = false; super.onDestroy() }
 
     companion object {
         const val ID = 3205
@@ -511,6 +579,8 @@ data class PhoneUi(
     val phoneState: Boolean = false,
     val mic: Boolean = false,
     val nights: List<NightUse> = emptyList(),
+    /** 6.0 C-112: (minutes on the phone in the hour before bed, deep sleep) for each kept night of the last 60 days. */
+    val deepNights: List<Pair<Int, Int>> = emptyList(),
     val apps: List<AppHeart> = emptyList(),
     val pickups: Pickups? = null,
     val meetings: List<Meeting> = emptyList(),
@@ -587,6 +657,13 @@ class PhoneCtl(private val app: Context, private val host: Engine) {
 
     private fun listenerAllowed(): Boolean = NotificationManagerCompat.getEnabledListenerPackages(app).contains(app.packageName)
 
+    /** 6.0 C-140: Delete all emptied phone/: the Quick log and the logged figures leave the screens now (the live ones stay). */
+    fun cleared() {
+        val o = p
+        p = load().copy(battery = o.battery, charging = o.charging, bandBattery = o.bandBattery, noiseNow = o.noiseNow, crowdNow = o.crowdNow, breathing = o.breathing, meetings = o.meetings, nextMeeting = o.nextMeeting)
+        host.again()
+    }
+
     fun habits(): List<Pair<Long, String>> = PhoneLog.read(app, "habits", 90).mapNotNull { r -> r.getOrNull(0)?.toLongOrNull()?.let { it to r.getOrElse(1) { "" } } }
 
     fun onVisible(v: Boolean) {
@@ -636,8 +713,10 @@ class PhoneCtl(private val app: Context, private val host: Engine) {
             }
             is PhoneCmd.Habit -> { PhoneLog.add(app, "habits", "${System.currentTimeMillis()},${c.kind}"); p = p.copy(habits = habits()); host.again() }
             PhoneCmd.UndoHabit -> {
-                val h = habits().dropLast(1)
-                try { PhoneLog.file(app, "habits").writeText(h.joinToString("") { "${it.first},${it.second}\n" }) } catch (_: Exception) {}
+                // 6.0 C-138: only today's last tap goes; with none today nothing is rewritten
+                val zone = ZoneId.systemDefault()
+                val h = PhoneMath.undoToday(habits(), DayClock.dayOfMs(System.currentTimeMillis(), zone), zone) ?: return
+                try { PhoneLog.file(app, "habits").zWrite(h.joinToString("") { "${it.first},${it.second}\n" }) } catch (_: Exception) {}
                 p = p.copy(habits = h)
                 host.again()
             }
@@ -711,6 +790,7 @@ class PhoneCtl(private val app: Context, private val host: Engine) {
         }
         try {
             sc.startScan(null, ScanSettings.Builder().setScanMode(ScanSettings.SCAN_MODE_BALANCED).build(), cb)
+            Pwr.on(app, PwrPart.SCAN_CROWD) // once it started (stopScan logs the off)
             scan = cb
             scope.launch {
                 kotlinx.coroutines.delay(10_000)
@@ -729,6 +809,7 @@ class PhoneCtl(private val app: Context, private val host: Engine) {
     private fun stopScan() {
         val cb = scan ?: return
         scan = null
+        Pwr.off(app, PwrPart.SCAN_CROWD)
         try { (app.getSystemService(Context.BLUETOOTH_SERVICE) as BluetoothManager).adapter?.bluetoothLeScanner?.stopScan(cb) } catch (_: Exception) {}
     }
 
@@ -772,12 +853,17 @@ class PhoneCtl(private val app: Context, private val host: Engine) {
         val today = LocalDate.now(zone)
         val mins = host.minutesRange(today.minusDays(30), today)
         val recs = host.dayRecs()
-        fun hrAt(t: Long): Int? { val z = Instant.ofEpochMilli(t).atZone(zone); return mins[z.toLocalDate()]?.hr?.getOrNull(z.hour * 60 + z.minute)?.takeIf { it > 0 } }
-        val dayStart = today.atStartOfDay(zone).toInstant().toEpochMilli()
+        // C-50 f: the minute's slot in its day (minutes since midnight), right on a clock-change day too
+        fun hrAt(t: Long): Int? { val (d, i) = WallClock.slot(t, zone); return mins[d]?.hr?.getOrNull(i)?.takeIf { it > 0 } }
+        // 4.13 V10: today's pick-ups count from the start of the day you are living (DayClock; midnight unless the day ends later)
+        val dayStart = DayClock.startOf(DayClock.dayOfMs(now, zone), zone).toEpochMilli()
         // E1, E2, E3, E15
         val ev = usageEvents(now - 8 * 86_400_000L, now)
         val screen = PhoneMath.screenOn(ev, now)
         val nights = PhoneMath.nights(recs.filter { it.night != null && !it.date.isBefore(today.minusDays(7)) }.map { it.date to it.night!! }, screen)
+        // 6.0 C-112: each night's hour before bed and deep sleep, kept 60 days so the link can be tested on 20+ nights
+        val kept = PhoneMath.keepNights(prefs.getString("nightUse", null), nights, today)
+        prefs.edit().putString("nightUse", PhoneMath.nightsText(kept)).apply()
         val apps = PhoneMath.byApp(PhoneMath.appSpans(ev).filter { it.what != app.packageName && it.what.isNotEmpty() }, ::hrAt).take(8).map { it.copy(app = label(it.app)) }
         val unlocks = ev.filter { it.type == 18 }.map { it.t }.ifEmpty { ev.filter { it.type == 15 }.map { it.t } }
         val pick = if (ev.isEmpty()) null else PhoneMath.pickups(unlocks, dayStart, ::hrAt)
@@ -802,7 +888,7 @@ class PhoneCtl(private val app: Context, private val host: Engine) {
         val crowd = PhoneLog.read(app, "crowd", 30).mapNotNull { r -> r[0].toLongOrNull()?.let { t -> r.getOrNull(1)?.toIntOrNull()?.let { t to it } } }
         val crowdHr = crowd.mapNotNull { (t, v) -> hrAt(t)?.let { v.toDouble() to it.toDouble() } }
         // E9: last night's log
-        val bed = PhoneLog.read(app, "bedroom", 3).mapNotNull { r -> r[0].toLongOrNull()?.let { BedLog(it, r.getOrNull(1)?.toFloatOrNull(), r.getOrNull(2)?.toFloatOrNull()) } }.filter { it.t > now - 20 * 3_600_000L }
+        val bed = PhoneLog.read(app, "bedroom", 3).mapNotNull { r -> r[0].toLongOrNull()?.let { BedLog(it, r.getOrNull(1)?.toFloatOrNull(), r.getOrNull(2)?.toFloatOrNull()) } }.filter { it.t > now - 20 * 3_600_000L }.let { PhoneMath.lastRun(it) }
         // E10
         val batt = PhoneLog.read(app, "battery", 14).mapNotNull { r -> r[0].toLongOrNull()?.let { t -> r.getOrNull(1)?.toIntOrNull()?.let { Triple(t, it, r.getOrNull(2) == "1") } } }
         // E12
@@ -817,7 +903,7 @@ class PhoneCtl(private val app: Context, private val host: Engine) {
         val dnd = PhoneLog.read(app, "dnd", 14).mapNotNull { r -> r[0].toLongOrNull()?.let { t -> r.getOrNull(1)?.toIntOrNull()?.let { t to (it != NotificationManager.INTERRUPTION_FILTER_ALL && it != 0) } } }
         val phones = PhoneLog.read(app, "phones", 14).mapNotNull { r -> r[0].toLongOrNull()?.let { it to (r.getOrNull(1) == "1") } }
         return u.copy(
-            nights = nights, apps = apps, pickups = pick, meetings = meetings.filter { it.bpm != null }.takeLast(20), nextMeeting = next,
+            nights = nights, deepNights = kept.values.toList(), apps = apps, pickups = pick, meetings = meetings.filter { it.bpm != null }.takeLast(20), nextMeeting = next,
             calls = calls.takeLast(10), callDayBpm = allHr.takeIf { it.size > 100 }?.average()?.roundToInt(), notifHour = perHour, notifHr = notifR,
             songs = PhoneMath.powerSongs(songs, peaks).take(5), noiseDays = noise.takeLast(240),
             noiseR = pearson(noiseHr.map { it.first }, noiseHr.map { it.second }), bedLog = bed, charges = PhoneMath.charges(batt, zone).takeLast(10),

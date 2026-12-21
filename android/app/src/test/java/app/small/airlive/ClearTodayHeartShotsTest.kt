@@ -49,6 +49,8 @@ class ClearTodayHeartDetailShotsTest {
     /** Both tabs with every card at normal text size. */
     @Test fun todayWhole() = paparazzi.both(tab = 0)
     @Test fun heartWhole() = paparazzi.both(tab = 1)
+    /** 4.15.3: the full graph with every tool, reached from the Heart tab's graph. */
+    @Test fun heartGraph() = paparazzi.both(tab = 1, stack = listOf("heartgraph"))
     @Test fun readiness() = paparazzi.both(CS.hist("readiness", inputsAt = Sample34.today), tab = 1, stack = listOf("readiness"))
     @Test fun live() = paparazzi.both(tab = 1, stack = listOf("live"))
     @Test fun liveNoReading() = paparazzi.both(TH.noReading, tab = 1, stack = listOf("live"))

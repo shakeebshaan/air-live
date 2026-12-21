@@ -1,0 +1,15 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- 4.3 Outside the app (fork SURFACES owns this file): shortcut labels, widget descriptions -->
+<resources>
+    <string name="sc_record">Record</string>
+    <string name="sc_record_long">Start or stop a recording</string>
+    <string name="sc_session">Session</string>
+    <string name="sc_session_long">Session with your last tag</string>
+    <string name="sc_breathe">Breathe</string>
+    <string name="sc_breathe_long">Start a breathing round</string>
+    <string name="sc_mark">Marker</string>
+    <string name="sc_mark_long">Mark the heart graph now</string>
+    <string name="widget_heart_desc">Live heart rate from your band</string>
+    <string name="widget_today_desc">Steps, zone minutes, last night\'s sleep and readiness</string>
+    <string name="wallpaper_desc">Pulses with your heart, or shows the day clock</string>
+</resources>

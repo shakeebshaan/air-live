@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- 4.14 Z3: the zero-network build. INTERNET is removed here, including any a library asks for, so Android's own app info
+     shows no network access and "nothing leaves the phone" can be checked there. -->
+<manifest xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:tools="http://schemas.android.com/tools">
+    <uses-permission android:name="android.permission.INTERNET" tools:node="remove" />
+</manifest>

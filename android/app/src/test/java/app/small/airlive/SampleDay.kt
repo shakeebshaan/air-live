@@ -56,7 +56,7 @@ object Sample {
     private val trends = mapOf(
         Kind.STEPS to series(8200.0, 2400.0, 2600.0, 9284.0),
         Kind.SLEEP to series(405.0, 40.0, 50.0, 436.0),
-        Kind.RESTING_HR to series(60.0, 2.5, 3.0, 58.0),
+        Kind.RESTING_HR to series(60.0, 2.5, 3.0, 58.0).map { it.copy(value = Math.round(it.value).toDouble()) }, // round 4 P-73: whole bpm, as the band writes it
         Kind.HRV to series(42.0, 5.0, 7.0, 49.0),
         Kind.SPO2 to series(95.6, 0.4, 0.8, 96.4),
         Kind.BREATHING to series(14.6, 0.5, 0.6, 14.0),
@@ -73,7 +73,7 @@ object Sample {
         source = "com.fitbit.FitbitMobile", excluded = emptyMap(),
         steps = 9284, distanceM = 6900.0, activeKcal = 640.0, totalKcal = 2140.0, floors = null,
         hrCount = 4120, hrLow = 51, hrHigh = 171, restingHr = 58, hrvMs = 49.0, spo2 = 96.4, breathing = 14.0,
-        sleepMin = 436, sleepEnd = sleepEnd, exerciseMin = 40, exerciseCount = 1, skinTempDeltaC = -0.2, vo2max = 44.1,
+        sleepMin = 436, sleepEnd = sleepEnd, exerciseMin = 40, exerciseCount = 1, skinTempDeltaC = -0.2, vo2max = 44.2, // round 5 P-89 (4): the year's newest VO2 max, as HEART shows it
         elevationM = 18.0, cadencePeak = 164, deepMin = 82, lightMin = 252, remMin = 102, awakeMin = 39,
         newest = now.minusSeconds(9 * 60), stepBins = stepBins, hrBins = hrBins, sleepStart = sleepStart, stages = stages,
         grainS = mapOf(Kind.STEPS to 60L, Kind.HEART_RATE to 5L), workouts = workouts, trends = trends, readAt = now,

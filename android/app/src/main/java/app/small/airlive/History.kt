@@ -31,14 +31,20 @@ enum class Fam { BODY, SLEEP, SCORE, MOVE }
  */
 class SeriesDef(
     val key: String, val name: String, val unit: String, val fam: Fam, val up: Boolean?, val how: String, val dec: Int = 0,
+    /** 4.1: a test's kept result ([LabMetrics]): its days come from lab.csv, not the day lines or the scores. */
+    val lab: Boolean = false,
     val ofDay: ((DayRec) -> Double?)? = null,
 ) {
     fun fmt(v: Double): String = if (dec == 0) String.format(Locale.US, "%,d", v.roundToInt()) else String.format(Locale.US, "%.${dec}f", v)
 }
 
 object Metrics {
+    /** C-18: numbers that add up through the day: today's value is not a whole day until the day ends. */
+    val GROWS = setOf("steps", "distance", "kcal", "beats", "wear", "stress", "strain")
+
     val all: List<SeriesDef> = listOf(
-        SeriesDef("steps", "Steps", "steps", Fam.MOVE, true, "the band's steps for the day, summed by Health Connect", 0) { it.steps?.toDouble() },
+        // round 7 C-151: a day the band counted keeps the band's steps alone; a day it counted none keeps this phone's total (DayRec.stepsAll)
+        SeriesDef("steps", "Steps", "steps", Fam.MOVE, true, "the band's steps for the day, summed by Health Connect; a day the band counted none keeps this phone's count", 0) { it.stepsAll?.toDouble() },
         SeriesDef("distance", "Distance", "km", Fam.MOVE, true, "the band's distance for the day", 1) { it.distM?.div(1000) },
         SeriesDef("kcal", "Calories burned", "kcal", Fam.MOVE, null, "the band's own estimate of the day's calories", 0) { it.kcal },
         SeriesDef("beats", "Heartbeats", "beats", Fam.MOVE, null, "counted from the band's heart rate minute by minute; gaps up to 30 min filled in a straight line, longer gaps count nothing", 0) { it.beats?.toDouble() },
@@ -64,8 +70,9 @@ object Metrics {
         SeriesDef("strain", "Strain", "", Fam.SCORE, null, "the day's zone minutes, each counted by its zone (1 to 5)"),
         SeriesDef("fitAge", "Fitness age", "years", Fam.SCORE, false, "the band's VO2 max against published age norms"),
     )
-    val byKey: Map<String, SeriesDef> = all.associateBy { it.key }
-    val SCORES: List<String> = all.filter { it.ofDay == null }.map { it.key }
+    /** The 25 numbers and, from 4.1, the tests' kept numbers (their history views; not in the 25-number lists). */
+    val byKey: Map<String, SeriesDef> = (all + LabMetrics.all).associateBy { it.key }
+    val SCORES: List<String> = all.filter { it.ofDay == null && !it.lab }.map { it.key }
 }
 
 /** One series as days (index 0 = [first]) and values (NaN = no value that day: a gap, never filled). */
@@ -88,16 +95,33 @@ class SeriesData(val def: SeriesDef, val first: LocalDate, val values: DoubleArr
         return if (bi < 0) null else dateAt(bi) to values[bi]
     }
 
-    /** The wearer's usual band at day [i]: the middle half of the 30 days before it (7 values at least). */
-    fun usual(i: Int): Pair<Double, Double>? {
+    /**
+     * The wearer's usual band at day [i]: the middle half of the 30 days before it (7 values at least). 4.6 W2: tagged
+     * days ([skip]: sick, injured, travel, festival, band off) are left out.
+     */
+    fun usual(i: Int, skip: Set<LocalDate> = DayTags.now.keys): Pair<Double, Double>? {
         val w = ArrayList<Double>()
-        for (k in max(0, i - 30) until i) if (!values[k].isNaN()) w += values[k]
-        if (w.size < 7) return null
-        w.sort()
-        return Stats.pctl(w, 0.25) to Stats.pctl(w, 0.75)
+        for (k in max(0, i - YourUsual.DAYS) until i) if (!values[k].isNaN() && (skip.isEmpty() || dateAt(k) !in skip)) w += values[k]
+        // 5.2 row 16 (P-16): the one usual (YourUsual): the middle half of the 30 days before, 7 values at least
+        return YourUsual.ofValues(w)?.let { it.lo to it.hi }
     }
 
     companion object {
+        /** Round 4 P-65: the stored back-dated sleep scores by night, from the score history ([ScoreHistory.all]). */
+        fun sleepScores(scores: Map<LocalDate, Map<String, Double>>): Map<LocalDate, Double> =
+            scores.mapNotNull { (d, m) -> m["sleepScore"]?.let { d to it } }.toMap()
+
+        /**
+         * Round 4 P-65: a score's usual for the day [date] from the stored scores only, through the score page's own helper
+         * ([usual]: the middle half of the 30 days before it, tagged days out); null under 7 scored days (never made up).
+         */
+        fun usualOn(def: SeriesDef, scores: Map<LocalDate, Double>, date: LocalDate, skip: Set<LocalDate> = DayTags.now.keys): Pair<Double, Double>? {
+            val before = scores.filterKeys { it.isBefore(date) }
+            if (before.isEmpty()) return null
+            val d = of(def, emptyList(), before.mapValues { mapOf(def.key to it.value) }, date) ?: return null
+            return d.usual(d.size - 1, skip)
+        }
+
         /** A day series from the day lines, or a score series from the back-dated history. */
         fun of(def: SeriesDef, days: List<DayRec>, scores: Map<LocalDate, Map<String, Double>>, today: LocalDate): SeriesData? {
             val pts: List<Pair<LocalDate, Double>> = if (def.ofDay != null) days.mapNotNull { d -> def.ofDay.invoke(d)?.let { d.date to it } }
@@ -124,8 +148,8 @@ class SeriesData(val def: SeriesDef, val first: LocalDate, val values: DoubleArr
  */
 class ScoreHistory(private val dir: File) {
     companion object {
-        /** Bump when any score's formula changes: the history is then worked out again from the kept data. */
-        const val ALG = 1
+        /** 4.6 W9: follows the score methods (Explain.kt Methods); a new method works the whole history out again. */
+        val ALG: Int get() = Methods.ALG
         /** Minute days each back-dated day needs (training load reads 34 days back). */
         const val MIN_WINDOW = 35L
 
@@ -175,10 +199,13 @@ class ScoreHistory(private val dir: File) {
     @Synchronized
     fun load(): Boolean {
         map.clear()
-        dir.listFiles()?.filter { it.name.startsWith("scores-v") && it.name != file().name }?.forEach { it.delete() } // an older formula: work out again
+        dir.listFiles()?.filter { it.name.startsWith("scores-v") && it.name != file().name }?.forEach {
+            Methods.reworked(dir, it.name.removePrefix("scores-v").removeSuffix(".csv").toIntOrNull()) // 4.6 W9: the change is logged
+            it.delete() // an older formula: work out again
+        }
         val f = file()
         if (!f.exists()) return false
-        try { f.readLines().mapNotNull(::parse).forEach { map[it.first] = it.second } } catch (_: Exception) {}
+        try { f.zLines().mapNotNull(::parse).forEach { map[it.first] = it.second } } catch (_: Exception) {}
         return true
     }
 
@@ -192,8 +219,7 @@ class ScoreHistory(private val dir: File) {
         try {
             dir.mkdirs()
             val tmp = File(dir, file().name + ".tmp")
-            tmp.writeText(map.entries.joinToString("") { line(it.key, it.value) + "\n" })
-            if (!tmp.renameTo(file())) { file().delete(); tmp.renameTo(file()) }
+            SafeIo.writeAtomic(file(), (map.entries.joinToString("") { line(it.key, it.value) + "\n" }).toByteArray(), tmp)
         } catch (_: Exception) {}
     }
 }
@@ -219,6 +245,14 @@ object Rollups {
         Level.MONTH -> start.plusMonths(1)
         Level.YEAR -> start.plusYears(1)
     }
+
+    /**
+     * Round 6 C-149: [level]'s buckets for a history page: the kept ones ([stored], made from the band's day lines), or
+     * [data]'s own when an overlay joined it ([overlaid]: merged steps, typed weigh-ins) or nothing is kept, so the Month
+     * and Year ranges read the values the days do.
+     */
+    fun pick(stored: List<Bucket>, data: SeriesData, level: Level, overlaid: Boolean): List<Bucket> =
+        if (overlaid || stored.isEmpty()) of(data, level) else stored
 
     /** All the buckets of [s] at [level] (empty buckets left out: a gap stays a gap). */
     fun of(s: SeriesData, level: Level): List<Bucket> {
@@ -265,7 +299,7 @@ class RollupStore(private val dir: File) {
     fun load() {
         map.clear()
         try {
-            file().takeIf { it.exists() }?.readLines()?.forEach { l ->
+            SafeIo.lines(file())?.forEach { l ->
                 val p = l.split(',')
                 if (p.size == 7) {
                     val start = LocalDate.parse(p[2])
@@ -299,11 +333,9 @@ class RollupStore(private val dir: File) {
     fun save() {
         try {
             dir.mkdirs()
-            val tmp = File(dir, "rollups.csv.tmp")
-            tmp.writeText(map.entries.sortedWith(compareBy({ it.key.first }, { it.key.second }, { it.key.third })).joinToString("") { (k, b) ->
+            SafeIo.writeAtomic(file(), map.entries.sortedWith(compareBy({ it.key.first }, { it.key.second }, { it.key.third })).joinToString("") { (k, b) ->
                 "${k.first},${k.second},${k.third},${b.n},${b.sum},${b.lo},${b.hi}\n"
-            })
-            if (!tmp.renameTo(file())) { file().delete(); tmp.renameTo(file()) }
+            }.toByteArray())
         } catch (_: Exception) {}
     }
 }
@@ -449,27 +481,33 @@ object Backfill {
 // ---------------------------------------------------------------- M6: a past day as the pages show it
 
 object PastDay {
-    /** A kept day as the pages read the band's day: its totals, its night and its minutes in 10-minute blocks. */
-    fun band(rec: DayRec?, m: Minutes?, source: String?, date: LocalDate, zone: ZoneId): BandDay {
+    /**
+     * A kept day as the pages read the band's day: its totals, its night and its minutes in 10-minute blocks. [m] = the
+     * calendar day's minutes ([BandDay.todayMin]); [pm] = the day you lived counted from its midnight (5.2 V10, B12:
+     * [DayClock.padded]), which the blocks, the heart minutes and the day's low and high read, as today's do.
+     */
+    fun band(rec: DayRec?, m: Minutes?, source: String?, date: LocalDate, zone: ZoneId, pm: Minutes? = m): BandDay {
         val bin = BandHistory.BIN_MIN
-        val stepBins = m?.let { mm -> (0 until (mm.size + bin - 1) / bin).map { b -> (b * bin until min(mm.size, b * bin + bin)).sumOf { mm.steps[it] } } }.orEmpty()
-        val hrBins = m?.let { mm ->
+        val stepBins = pm?.let { mm -> (0 until (mm.size + bin - 1) / bin).map { b -> (b * bin until min(mm.size, b * bin + bin)).sumOf { mm.steps[it] } } }.orEmpty()
+        val hrBins = pm?.let { mm ->
             (0 until (mm.size + bin - 1) / bin).map { b ->
                 val w = (b * bin until min(mm.size, b * bin + bin)).map { mm.hr[it] }.filter { it > 0 }
                 if (w.isEmpty()) null else w.average().roundToInt()
             }
         }.orEmpty()
-        val worn = m?.hr?.filter { it > 0 }.orEmpty()
+        val worn = pm?.hr?.filter { it > 0 }.orEmpty()
+        // the day's last minute: before the next day's start (DayClock; 23:59 with midnight set)
+        val endAt = DayClock.startOf(date.plusDays(1), zone).minusSeconds(60)
         val n = rec?.night
         return BandDay(
             source, emptyMap(),
             steps = rec?.steps?.toLong(), distanceM = rec?.distM, totalKcal = rec?.kcal, restingHr = rec?.rest?.roundToInt(), hrvMs = rec?.hrv,
             spo2 = rec?.spo2, breathing = rec?.breath, sleepMin = n?.asleep, sleepEnd = n?.end, skinTempDeltaC = rec?.skin, vo2max = rec?.vo2,
             elevationM = rec?.climbM, deepMin = n?.deep, lightMin = n?.light, remMin = n?.rem, awakeMin = n?.awake,
-            hrCount = worn.size, hrLow = (m?.lo?.filter { it > 0 } ?: worn).minOrNull(), hrHigh = (m?.hi ?: m?.hr)?.maxOrNull()?.takeIf { it > 0 },
-            newest = ScoreHistory.endOf(date, zone), stepBins = stepBins, hrBins = hrBins,
-            hrMin = m?.hr?.map { if (it > 0) it else null }.orEmpty(), sleepStart = n?.start,
-            sleeps = listOfNotNull(n) + rec?.naps.orEmpty(), todayMin = m, readAt = ScoreHistory.endOf(date, zone),
+            hrCount = worn.size, hrLow = (pm?.lo?.filter { it > 0 } ?: worn).minOrNull(), hrHigh = (pm?.hi ?: pm?.hr)?.maxOrNull()?.takeIf { it > 0 },
+            newest = endAt, stepBins = stepBins, hrBins = hrBins,
+            hrMin = pm?.hr?.map { if (it > 0) it else null }.orEmpty(), sleepStart = n?.start,
+            sleeps = listOfNotNull(n) + rec?.naps.orEmpty(), todayMin = m, readAt = endAt,
         )
     }
 }

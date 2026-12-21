@@ -107,7 +107,8 @@ interface BeatFeed {
 /** The band's beats, fed by the engine on each Heart Rate packet. */
 internal object Band {
     val beats = BeatLine()
-    @Volatile var clockStartNanos = 0L
+    /** C-23: the beat clock's zero, set when the clock first runs (from 0 a float clock lost its precision after long uptime). */
+    @Volatile var clockStartNanos = System.nanoTime()
 
     fun onPacket(bpm: Int, rrMs: List<Int>) = beats.feed(System.nanoTime() / 1e9, bpm, rrMs)
 

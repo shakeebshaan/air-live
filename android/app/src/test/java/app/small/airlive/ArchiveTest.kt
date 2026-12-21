@@ -129,7 +129,7 @@ class ArchiveTest {
 
     @Test fun nightIsTheLongestEndingThatDayAndNapsAreDaytime() {
         val n1 = Sleep(at(-70), at(400), 440)
-        val n2 = Sleep(at(-300), at(-120), 170) // under 3 h in bed: not the night
+        val n2 = Sleep(at(-330), at(-150), 170) // an earlier sleep over an hour before n1 (6.0 C-63: closer ones join): not the night
         val nap = Sleep(at(13 * 60), at(13 * 60 + 40), 33)
         val evening = Sleep(at(21 * 60), at(21 * 60 + 30), 25) // after 20:00: not a nap
         val (n, naps) = DayMath.nightAndNaps(day, zone, listOf(n1, n2, nap, evening))

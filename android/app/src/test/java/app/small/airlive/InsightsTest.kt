@@ -1,6 +1,7 @@
 package app.small.airlive
 
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
@@ -162,7 +163,8 @@ class InsightsTest {
 
     @Test fun recordsAndStreaks() {
         val steps = listOf(5000, 9000, 9000, 9000, 3000, 8500, 8100, 8200, 8800, 9100)
-        val r = Insights.records(days(10) { b, d -> DayRec(d, steps = steps[9 - b]) }, today)!!
+        // 6.0 row 2: the streak counts days at the step goal (8,000 here)
+        val r = Insights.records(days(10) { b, d -> DayRec(d, steps = steps[9 - b]) }, today, goal = 8000)!!
         assertEquals(9000, r.steps!!.second)
         assertEquals(today.minusDays(8), r.steps.first)
         assertEquals(5, r.streak!!.third)
@@ -170,11 +172,14 @@ class InsightsTest {
     }
 
     @Test fun weeklyStoryPicksWhatSlipped() {
-        val ds = days(20) { b, d -> DayRec(d, steps = 8000, rest = 60.0, hrv = 40.0, night = night(d, if (b in 5..11) 400 else 460)) }
+        // round 6 P-101: WEEK's own week (the 7 finished days to yesterday, Fri 13 to Thu 19 Mar), never the calendar
+        // week; its nights are WEEK's 7 ending on the newest night kept (last night, b = 0), so b 0..6 are the short ones
+        val ds = days(20) { b, d -> DayRec(d, steps = 8000, rest = 60.0, hrv = 40.0, night = night(d, if (b in 0..6) 400 else 460)) }
         val st = Insights.story(ds, today)!!
-        assertEquals(LocalDate.of(2026, 3, 9), st.from)
-        assertEquals(DayOfWeek.SUNDAY, st.to.dayOfWeek)
-        assertTrue(st.tip.startsWith("Sleep fell 60 min"))
+        assertEquals(LocalDate.of(2026, 3, 13), st.from)
+        assertEquals(LocalDate.of(2026, 3, 19), st.to)
+        assertEquals(DayOfWeek.THURSDAY, st.to.dayOfWeek)
+        assertTrue(st.tip, st.tip.startsWith("Sleep fell 60 min"))
     }
 
     @Test fun walkEfficiencyByMonth() {
@@ -194,7 +199,9 @@ class InsightsTest {
 
     @Test fun activeMinutesFromHeartRateReserve() {
         val m = mins(today, { if (it < 20) 120 else if (it < 30) 150 else 70 })
-        val a = Insights.active(mapOf(today to m), today, z)!!
+        // 6.0 row 2 (C-64): the last 7 finished days; today's minutes stand apart
+        assertNull(Insights.active(mapOf(today to m), today, z))
+        val a = Insights.active(mapOf(today.minusDays(1) to m, today to m), today, z)!!
         assertEquals(20, a.moderate)
         assertEquals(10, a.vigorous)
         assertEquals(40, a.total)
@@ -277,7 +284,9 @@ class InsightsTest {
         assertNotNull(i.sleepScore)
         assertNotNull(i.load)
         assertNotNull(i.records)
-        assertTrue(i.story!!.fresh) // the sample day is a Sunday
+        // round 6 P-101: the story reads WEEK's 7 finished days (never "this week so far"), so it ends yesterday
+        assertFalse(i.story!!.fresh)
+        assertEquals(i.today.minusDays(1), i.story!!.to)
         assertNotNull(i.race)
         assertNotNull(i.forecast)
         assertNotNull(i.clock)
@@ -287,7 +296,8 @@ class InsightsTest {
         assertTrue(i.beatsSince!! > i.beatsToday!!)
         assertTrue(Kind.STEPS in i.outliers)
         assertTrue(i.helps!!.nights >= 30)
-        assertNotNull(Sample31.offDay.ins!!.offDay)
+        // 4.6 O14: the sample's off-day signs are on one night only, so the flag waits ("night 1 of 2")
+        assertNotNull(Sample31.offDay.ins!!.offFirst)
         assertNull(Sample31.firstWeek.ins!!.readiness)
     }
 }

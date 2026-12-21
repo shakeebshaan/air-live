@@ -54,6 +54,7 @@ fun DataScreen(s: UiState) {
         "Kept on this phone only: never uploaded, left out of backups.",
     )) {
         DataSources(s)
+        TodayOrigins(s)
         DataFresh(s)
         DataRecords(s)
         DataStepBins(s)
@@ -62,6 +63,21 @@ fun DataScreen(s: UiState) {
         DataStorage(s)
         DataLog()
         DataOrigins(s)
+        // 4.6 W1 the two heart sources checked, W13 glitch filter, W14 coverage report, Y6 simulated source
+        LiveCheckSection(s)
+        // 4.6 W6 what each worked-out number stands on
+        BasisSection(s)
+        // 4.6 W14 the coverage report (which Health Connect types the band writes, counts and gaps, no values)
+        CoverageSection(s)
+        Section("Test the band") { SmoothRow(s) }
+        // 4.11 I3 an external heart strap (standard Bluetooth Heart Rate service), O12 the doctor sheet
+        StrapSection(s)
+        DoctorSheetSection(s)
+        // 4.3 H12 export everything, H19 write sessions to Health Connect
+        DataOutSection(s)
+        // 4.14 W4 the backup file and restore, Z6 open-format export (FHIR, Open mHealth, CSV), Z7 the masked digest file
+        BackupSection(s)
+        OpenExportSection(s)
     }
 }
 
@@ -144,13 +160,15 @@ private fun DataRecords(s: UiState) {
 
 @Composable
 private fun DataStepBins(s: UiState) {
-    val bins = s.history?.stepBins.orEmpty()
+    // 5.2 V10 (B12): today's blocks from the day's start (they count from that day's midnight; a block reads as its clock time)
+    val from = DayClock.padOff(DayClock.today(LocalClock.current), java.time.ZoneId.systemDefault()) / BandHistory.BIN_MIN
+    val bins = s.history?.stepBins.orEmpty().drop(from)
     if (bins.isEmpty() || bins.all { it == 0 }) return
     Section("Steps every 10 minutes") {
         val per = BandHistory.BIN_MIN
         val top = bins.indices.maxByOrNull { bins[it] }!!
-        fun at(i: Int) = Fmt.clock(i * per)
-        val ticks = listOf(0, 6, 12, 18).map { it * 60 / per to dataHour(it) }
+        fun at(i: Int) = Fmt.clock((from + i) * per)
+        val ticks = listOf(0, 6, 12, 18).map { it * 60 / per to dataHour((from * per / 60 + it) % 24) }
         var sel by remember(bins.size) { mutableIntStateOf(-1) }
         Panel {
             AirChart(
@@ -168,7 +186,7 @@ private fun DataStepBins(s: UiState) {
 }
 
 @Composable
-private fun DataWear(s: UiState) {
+internal fun DataWear(s: UiState) {
     val ins = s.ins ?: return
     val wd = ins.wear.takeIf { it.isNotEmpty() } ?: return
     val full = wd.count { it.minutes >= 20 * 60 || (it.date == ins.today && it.minutes >= it.size - 60) }
@@ -238,6 +256,7 @@ private fun DataStorage(s: UiState) {
     val today = LocalDate.now(LocalClock.current)
     var before by remember { mutableIntStateOf(12) }
     var ask by remember { mutableStateOf(0) } // 0 none, 1 delete before, 2 delete all
+    val nav = LocalNav.current
     Section("Storage") {
         ValueRows(listOf(
             Triple("Space used", "On this phone only", String.format(Locale.US, "%.1f MB", st.bytes / 1_048_576.0)),
@@ -271,10 +290,12 @@ private fun DataStorage(s: UiState) {
             Panel {
                 T(if (ask == 1) "Delete every day before ${heartDate(cut)}?" else "Delete all history on this phone?", AirType.titleS)
                 Spacer(Modifier.height(4.dp))
-                T(
-                    if (ask == 1) "The kept days and scores before then go. Health Connect keeps its own copy." else "Every kept day, score and minute goes, and the read-back starts again. Health Connect keeps its own copy.",
-                    AirType.body, color = air.text2,
-                )
+                // 6.0 C-140: Delete all names what goes, that Health Connect has none of it, and offers a backup file first
+                T(if (ask == 1) "The kept days and scores before then go. Health Connect keeps its own copy." else AppFiles.DELETE_ALL_SAYS, AirType.body, color = air.text2)
+                if (ask == 2) {
+                    Spacer(Modifier.height(8.dp))
+                    TextButton("Make a backup file first") { ask = 0; nav.open(X414.ROUTE + "backup") }
+                }
                 Spacer(Modifier.height(12.dp))
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     TonalButton("Delete") { if (ask == 1) a.hist(HistCmd.DeleteBefore(cut)) else a.hist(HistCmd.DeleteAll); ask = 0 }
@@ -296,6 +317,45 @@ private fun DataLog() {
         TonalButton("Share log", Icons.Rounded.Share) { a.share() }
     }
 }
+
+/**
+ * 4.1a: every app that wrote to Health Connect today with its records per type (heart rate: readings), and which one
+ * Air Live reads as the band. One screenshot of this says why a day's heart rate is missing.
+ */
+@Composable
+internal fun TodayOrigins(s: UiState) {
+    val h = s.history
+    Section("Today in Health Connect") {
+        when {
+            h == null -> { EmptyBlock(if (s.hc == HcState.ASK || s.hc == HcState.MISSING) "Health Connect is not linked, so nothing can be counted." else "Counting once Health Connect is read."); return@Section }
+            h.originsToday.isEmpty() -> {
+                EmptyBlock("No app has written anything to Health Connect since midnight." + if (Kind.HEART_RATE in h.notAllowed) " Heart rate is not allowed for Air Live." else "")
+                return@Section
+            }
+        }
+        RowGroup {
+            h!!.originsToday.entries.forEachIndexed { i, (pkg, kinds) ->
+                if (i > 0) Divider()
+                val band = pkg == h.source
+                val hr = kinds[Kind.HEART_RATE]
+                ListRow(
+                    appWord(pkg) + if (band) " · read as your band" else "",
+                    pkg + "\n" + kinds.entries.sortedByDescending { it.value }.joinToString(" · ") { (k, n) -> "${kindWord(k).lowercase()} ${Fmt.count(n)}" },
+                    value = if (hr != null) "${Fmt.count(hr)} heart" else "no heart",
+                )
+            }
+        }
+        Spacer(Modifier.height(8.dp))
+        Note(
+            "Records each app wrote today (heart rate counts single readings)." +
+                (if (h.source == null) " None of them is the band's app (Google Health, package com.fitbit.FitbitMobile), so Air Live shows no synced band data." else "") +
+                (if (Kind.HEART_RATE in h.notAllowed) " Heart rate is not allowed for Air Live: Settings > Permissions." else "") +
+                (h.hrNewest?.let { " The band's newest synced heart reading: ${heartClockOf(it)}." } ?: " No synced heart reading from the band today."),
+        )
+    }
+}
+
+private fun heartClockOf(t: Instant): String = Fmt.clock(t.atZone(java.time.ZoneId.systemDefault()).toLocalTime())
 
 @Composable
 private fun DataOrigins(s: UiState) {

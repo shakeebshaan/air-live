@@ -36,6 +36,7 @@ import androidx.compose.ui.graphics.PathEffect
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.StrokeJoin
 import androidx.compose.ui.graphics.drawscope.DrawScope
+import androidx.compose.ui.graphics.drawscope.clipRect
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.drawscope.translate
 import androidx.compose.ui.input.pointer.pointerInput
@@ -51,6 +52,8 @@ import androidx.compose.ui.text.TextMeasurer
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.drawText
 import androidx.compose.ui.text.rememberTextMeasurer
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Constraints
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import java.time.LocalDate
@@ -99,6 +102,8 @@ data class ChartData(
     /** Fixed y bounds (null = from the data). */
     val yMin: Double? = null,
     val yMax: Double? = null,
+    /** 4.13 V7: your day notes as dots under the slots they fall on (slot, the note's words); empty = none drawn. */
+    val notes: List<Pair<Int, String>> = emptyList(),
 )
 
 /** 3-5 round ticks covering lo..hi. */
@@ -145,6 +150,14 @@ private fun ChartBody(d: ChartData, selected: Int?, onSelect: ((Int) -> Unit)?, 
     val tm = rememberTextMeasurer()
     val view = LocalView.current
     val haptics = LocalHaptics.current
+    val look = LocalLook.current
+    val ctx = androidx.compose.ui.platform.LocalContext.current
+    val still = LocalStill.current
+    // 4.2 G14: with Rolling numbers on, the chart draws itself in from the left when it opens and when its data changes
+    val reveal = remember { androidx.compose.animation.core.Animatable(if (look.rolling && !still) 0f else 1f) }
+    androidx.compose.runtime.LaunchedEffect(d.values, look.rolling, still) {
+        if (look.rolling && !still) { reveal.snapTo(0f); reveal.animateTo(1f, androidx.compose.animation.core.tween(600, easing = Motion.decelerate)) } else reveal.snapTo(1f)
+    }
     val sel by rememberUpdatedState(selected)
     val pick by rememberUpdatedState(onSelect)
     val axis = AirType.secondary.copy(color = c.text2)
@@ -170,27 +183,34 @@ private fun ChartBody(d: ChartData, selected: Int?, onSelect: ((Int) -> Unit)?, 
     val talk = buildString {
         append(d.summary)
         selected?.let { i -> d.values.getOrNull(i)?.let { v -> append(" Selected ${d.labels.getOrElse(i) { "" }}: ${d.fmt(v)}.") } }
+        // 4.13 V7: your day notes (a chart with none reads exactly as before)
+        if (d.notes.isNotEmpty()) {
+            selected?.let { i -> d.notes.firstOrNull { it.first == i }?.let { append(" Note: ${it.second}.") } }
+            append(" Your notes on this chart: " + d.notes.joinToString("; ") { (i, w) -> "${d.labels.getOrElse(i) { "" }}, $w" } + ".")
+        }
     }
 
     val left = remember(ticks) { ticks.maxOf { tm.measure(tickWord(it), axis).size.width }.toFloat() }
     // the tooltip's lane: only on charts that can be scrubbed (or show a selection), so the height never jumps
     val density = LocalDensity.current
     val lanePx = if (onSelect != null || selected != null) {
-        tm.measure("Ag", tipSub).size.height + tm.measure("Ag", tip).size.height + with(density) { 22.dp.toPx() }
-    } else 0f
+        tm.measure("Ag", tipSub).size.height + tm.measure("Ag", tip).size.height + with(density) { 22.dp.toPx() } +
+            // 4.13 V7: a line for a slot's note in the tooltip (only on a chart with notes, so the height never jumps)
+            (if (d.notes.isEmpty()) 0f else tm.measure("Ag", tipSub).size.height.toFloat())
+    } else tm.measure("Ag", axis).size.height / 2f + with(density) { 2.dp.toPx() } // C-9: the top tick's upper half stays inside
     val lane = with(density) { lanePx.toDp() }
     Column(modifier.fillMaxWidth()) {
         T(d.unit, AirType.secondary, color = c.text2)
         Spacer(Modifier.height(4.dp))
         Canvas(
-            Modifier.fillMaxWidth().height(lane + plot + 28.dp)
+            Modifier.fillMaxWidth().height(lane + plot + 28.dp + (if (d.notes.isEmpty()) 0.dp else NOTE_ROW))
                 .clearAndSetSemantics {
                     contentDescription = talk
                     if (selected != null) stateDescription = d.labels.getOrElse(selected) { "" }
-                    if (onSelect != null && n > 0) customActions = listOf(CustomAccessibilityAction("Read days") {
+                    if (onSelect != null && n > 0) customActions = listOfNotNull(CustomAccessibilityAction("Read days") {
                         val next = ((sel ?: (n - 1)) + 1) % n
                         pick?.invoke(next); true
-                    })
+                    }, if (look.hear) CustomAccessibilityAction("Play as sound") { PcmPlayer.play(ChartTone.pcm(d.values)); true } else null)
                 }
                 .then(if (onSelect != null && n > 0) Modifier
                     .pointerInput(n, left) {
@@ -207,13 +227,23 @@ private fun ChartBody(d: ChartData, selected: Int?, onSelect: ((Int) -> Unit)?, 
                             val i = slotAt(ch.position.x, size.width.toFloat(), n, l) ?: return@detectHorizontalDragGestures
                             if (i != last) {
                                 last = i
-                                if (haptics) view.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
+                                // G22: feel the chart: harder where the value is higher (a gap gives nothing)
+                                if (look.feel) d.values.getOrNull(i)?.let { v -> ChartFeel.pulse(ctx, view, ChartFeel.frac(v, yLo, yHi)) }
+                                else if (haptics) view.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
                                 pick?.invoke(i)
                             }
                         }
                     } else Modifier),
         ) {
-            drawChart(d, sel, tm, axis, tip, tipSub, ticks, yLo, yHi, c, plot.toPx(), left + 8.dp.toPx(), lanePx)
+            val r = reveal.value
+            if (r >= 1f) drawChart(d, sel, tm, axis, tip, tipSub, ticks, yLo, yHi, c, plot.toPx(), left + 8.dp.toPx(), lanePx)
+            else clipRect(right = left + 8.dp.toPx() + (size.width - left - 8.dp.toPx()) * r) {
+                drawChart(d, sel, tm, axis, tip, tipSub, ticks, yLo, yHi, c, plot.toPx(), left + 8.dp.toPx(), lanePx)
+            }
+        }
+        // G23: with Hear the chart on, the chart read out as a tone, high for high values
+        if (look.hear && d.values.any { it != null }) androidx.compose.foundation.layout.Row(Modifier.fillMaxWidth(), horizontalArrangement = androidx.compose.foundation.layout.Arrangement.End) {
+            TextButton("Hear this chart") { PcmPlayer.play(ChartTone.pcm(d.values)) }
         }
     }
 }
@@ -237,14 +267,105 @@ private fun DrawScope.drawChart(
         val v = d.values[i]
         val top = tm.measure(d.labels.getOrElse(i) { "" }, tipSub)
         val bot = tm.measure(v?.let { d.fmt(it) } ?: "No reading", tip)
-        val pw = max(top.size.width, bot.size.width) + 24.dp.toPx()
-        val ph = top.size.height + bot.size.height + 16.dp.toPx()
+        // 4.13 V7: "Note: <words>" under the value when the slot has a note (one line, cut to the chart's width)
+        val nm = d.notes.firstOrNull { it.first == i }?.second?.let {
+            tm.measure("Note: $it", tipSub, overflow = TextOverflow.Ellipsis, maxLines = 1, constraints = Constraints(maxWidth = (size.width - left - 24.dp.toPx()).toInt().coerceAtLeast(1)))
+        }
+        val pw = maxOf(top.size.width, bot.size.width, nm?.size?.width ?: 0) + 24.dp.toPx()
+        val ph = top.size.height + bot.size.height + (nm?.size?.height ?: 0) + 16.dp.toPx()
         val tx = (xi - pw / 2f).coerceIn(left, size.width - pw)
         drawRoundRect(c.surface2, Offset(tx, 0f), Size(pw, ph), CornerRadius(8.dp.toPx()))
         drawText(top, topLeft = Offset(tx + 12.dp.toPx(), 8.dp.toPx()))
         drawText(bot, topLeft = Offset(tx + 12.dp.toPx(), 8.dp.toPx() + top.size.height))
+        nm?.let { drawText(it, topLeft = Offset(tx + 12.dp.toPx(), 8.dp.toPx() + top.size.height + bot.size.height)) }
         drawLine(c.text2, Offset(xi, ph), Offset(xi, lane), 1.dp.toPx())
     }
+}
+
+/**
+ * 6.0 P-106(7): where a chart's mark word ("Highest", "Lowest", best / hardest) goes: above its point, below it, then to the
+ * right or left, the first spot inside the plot that no series line runs through (a peak near the top used to get its word
+ * below, on the line). [lines] are the drawn series as points (null = a gap, not joined). No clear spot: the old rule.
+ * Round 7 (the "Highes●" clash, P-121's rule): never over the newest point ([dot], the scrub's dot, [dotR] round it with
+ * the word's surface): the four spots, then the four corners (beside the point, so they may rise to the plot's top or drop
+ * to its foot); the first inside the plot, off the dot and crossed by no line, else the one crossing the fewest lines;
+ * only when every spot is outside the plot or on the dot, the old rule.
+ */
+internal fun markLabelSpot(
+    px: Float, py: Float, w: Float, h: Float, gap: Float, lines: List<List<Pair<Float, Float>?>>,
+    minX: Float, maxX: Float, minY: Float, maxY: Float,
+    dot: Pair<Float, Float>? = null, dotR: Float = 0f,
+): Pair<Float, Float> {
+    val cx = (px - w / 2f).coerceIn(minX, (maxX - w).coerceAtLeast(minX))
+    // the corners beside the point may rise to the plot's top (or drop to its foot): beside it, the word cannot cover it
+    val up = (py - gap - h).coerceAtLeast(minY)
+    val down = (py + gap).coerceAtMost(maxY - h)
+    val spots = listOf(
+        cx to py - gap - h, cx to py + gap, px + gap to py - h / 2f, px - gap - w to py - h / 2f,
+        px + gap to up, px - gap - w to up, px + gap to down, px - gap - w to down,
+    )
+    fun inside(x: Float, y: Float) = x >= minX && x + w <= maxX && y >= minY && y + h <= maxY
+    fun offDot(x: Float, y: Float) = dot == null ||
+        !(dot.first + dotR > x && dot.first - dotR < x + w && dot.second + dotR > y && dot.second - dotR < y + h)
+    fun crossings(x: Float, y: Float): Int {
+        val pad = 2f
+        val l = x - pad; val r = x + w + pad; val t = y - pad; val b = y + h + pad
+        return lines.sumOf { s -> s.zipWithNext().count { (a, c) -> a != null && c != null && segHitsBox(a.first, a.second, c.first, c.second, l, t, r, b) } }
+    }
+    // the first spot with the fewest crossings (a clear one when there is one), as usualPlateSpot picks
+    return spots.filter { (x, y) -> inside(x, y) && offDot(x, y) }.minByOrNull { (x, y) -> crossings(x, y) }
+        ?: (cx to if (py - gap - h > minY) py - gap - h else py + gap)
+}
+
+/**
+ * Where the usual band's plate goes: the top-left of its words, [w] x [h], with [side] of plate surface beside them;
+ * [top] / [bottom] = the band's edges, [gap] = the space from the band, [edge] = the space from the plot's ends; [marks] =
+ * the mark words' boxes (l, t, r, b), never covered; [dot] / [dotR] = the newest point (the scrub's dot); [lines] = the
+ * drawn strokes as points (null = a gap); the plate stays inside [minX]..[maxX] and above [maxY], at most up to [minY].
+ * Round 7 P-121: the plate sat on the data (the right end first: on a swing near the newest day, on the newest point just
+ * over the band). Now: the band's left end above it, then below it, then along the band to the right, above then below;
+ * the first spot that no stroke crosses; none: the same spots one plate row further out (above, then below); still none:
+ * the one crossing the fewest. Never over a mark word or the newest point. Null = no spot.
+ */
+internal fun usualPlateSpot(
+    w: Float, h: Float, side: Float, top: Float, bottom: Float, gap: Float, edge: Float,
+    marks: List<FloatArray>, dot: Pair<Float, Float>?, dotR: Float, lines: List<List<Pair<Float, Float>?>>,
+    minX: Float, maxX: Float, minY: Float, maxY: Float,
+): Pair<Float, Float>? {
+    val above = (top - h - gap).coerceAtLeast(minY)
+    val below = bottom + gap
+    val x0 = minX + edge
+    val x1 = maxX - w - edge
+    val xs = if (x1 <= x0) listOf(x0) else (0..PLATE_STEPS).map { x0 + (x1 - x0) * it / PLATE_STEPS }
+    fun clearOfMarks(x: Float, y: Float) = marks.none { (l, t, r, b) -> x < r && l < x + w && y < b && t < y + h }
+    fun clearOfDot(x: Float, y: Float) = dot == null ||
+        !(dot.first + dotR > x - side && dot.first - dotR < x + w + side && dot.second + dotR > y && dot.second - dotR < y + h)
+    fun crossings(x: Float, y: Float): Int {
+        val l = x - side - 2f; val r = x + w + side + 2f; val t = y - 2f; val b = y + h + 2f
+        return lines.sumOf { s -> s.zipWithNext().count { (a, c) -> a != null && c != null && segHitsBox(a.first, a.second, c.first, c.second, l, t, r, b) } }
+    }
+    fun row(a: Float, b: Float) = xs.flatMap { x -> listOf(x to a, x to b) }
+        .filter { (x, y) -> y >= minY && y + h <= maxY && clearOfMarks(x, y) && clearOfDot(x, y) }
+    val near = row(above, below)
+    near.firstOrNull { (x, y) -> crossings(x, y) == 0 }?.let { return it }
+    // round 7 (after the "Highes●" fix moved the Highest word onto the one clear spot at x 1.3): every spot beside the band
+    // crossed, so one plate row further out, above then below, before the fewest crossings
+    return (near + row(above - h - gap, below + h + gap)).minByOrNull { (x, y) -> crossings(x, y) }
+}
+
+/** P-121: the spots tried along the usual band (from its left end to its right end). */
+private const val PLATE_STEPS = 6
+
+/** Whether the segment (x1,y1)-(x2,y2) touches the box [l,r] x [t,b] (Liang-Barsky clip). */
+internal fun segHitsBox(x1: Float, y1: Float, x2: Float, y2: Float, l: Float, t: Float, r: Float, b: Float): Boolean {
+    var u0 = 0f; var u1 = 1f
+    val dx = x2 - x1; val dy = y2 - y1
+    for ((p, q) in listOf(-dx to x1 - l, dx to r - x1, -dy to y1 - t, dy to b - y1)) {
+        if (p == 0f) { if (q < 0f) return false; continue }
+        val u = q / p
+        if (p < 0f) { if (u > u1) return false; if (u > u0) u0 = u } else { if (u < u0) return false; if (u < u1) u1 = u }
+    }
+    return true
 }
 
 /** A word on the plot with a soft surface behind it, so a line passing under it never cuts through the letters. */
@@ -266,27 +387,37 @@ private fun DrawScope.drawPlot(
 
     // shading (sleep), the usual band, gridlines and y ticks
     for (r in d.shade) drawRect(c.surface2, Offset(left + sw * r.first, 0f), Size(sw * (r.last - r.first + 1), plotH))
+    // the scrub's dot: the newest point unless the reader picked another (round 7: the mark words and the usual's plate keep off it)
+    val sel = selected?.takeIf { it in 0 until n }
+    val dot = sel?.let { i -> d.values[i]?.let { x(i) to y(it) } }
     // where the best / hardest words go (the usual label keeps clear of them)
     val markWords = d.marks.mapNotNull { (i, word) ->
         val v = d.values.getOrNull(i) ?: return@mapNotNull null
         val p = Offset(x(i), y(v))
         val m = tm.measure(word, axis)
-        val ty = if (p.y - 10.dp.toPx() - m.size.height > 0) p.y - 10.dp.toPx() - m.size.height else p.y + 10.dp.toPx()
-        Triple(p, m, Offset((p.x - m.size.width / 2f).coerceIn(left, size.width - m.size.width), ty))
+        // 6.0 P-106(7): the word goes where no line runs (above, below, beside), not just above-else-below
+        val lines = listOfNotNull(d.values.takeIf { d.kind == ChartKind.LINE }, d.prev).map { s -> s.indices.map { j -> s[j]?.let { x(j) to y(it) } } }
+        // round 7 ("Highes●"): never over the scrub's dot (its 6 dp ring plus the word's 3 dp surface)
+        val (tx, ty) = markLabelSpot(
+            p.x, p.y, m.size.width.toFloat(), m.size.height.toFloat(), 10.dp.toPx(), lines, left, size.width, 0f, plotH, dot, 10.dp.toPx(),
+        )
+        Triple(p, m, Offset(tx, ty))
     }
-    fun clear(at: Offset, m: androidx.compose.ui.text.TextLayoutResult): Boolean = markWords.none { (_, mm, o) ->
-        at.x < o.x + mm.size.width + 6.dp.toPx() && o.x < at.x + m.size.width + 6.dp.toPx() && at.y < o.y + mm.size.height && o.y < at.y + m.size.height
-    }
+    // 6.0 C-88: the usual's label is placed here but drawn after the series, so the line never runs through it
+    var usualWord: Pair<androidx.compose.ui.text.TextLayoutResult, Offset>? = null
     d.usual?.let { (a, b) ->
         drawRect(c.usualBand, Offset(left, y(b)), Size(w, y(a) - y(b)))
         d.usualLabel?.let { l ->
             val m = tm.measure(l, axis)
-            val above = (y(b) - m.size.height - 2.dp.toPx()).coerceAtLeast(-lane)
-            val below = y(a) + 2.dp.toPx()
-            listOf(
-                Offset(size.width - m.size.width - 4.dp.toPx(), above), Offset(left + 4.dp.toPx(), above),
-                Offset(size.width - m.size.width - 4.dp.toPx(), below), Offset(left + 4.dp.toPx(), below),
-            ).firstOrNull { clear(it, m) && it.y + m.size.height <= plotH }?.let { labelAt(m, it, c) }
+            // round 7 P-121: the plate keeps off the mark words, the newest point (the scrub's dot) and every drawn stroke:
+            // the series, the ghost and the scrub's guide line (usualPlateSpot)
+            val marks = markWords.map { (_, mm, o) -> floatArrayOf(o.x - 6.dp.toPx(), o.y, o.x + mm.size.width + 6.dp.toPx(), o.y + mm.size.height) }
+            val strokes = listOfNotNull(d.values.takeIf { d.kind == ChartKind.LINE }, d.prev).map { s -> s.indices.map { j -> s[j]?.let { x(j) to y(it) } } } +
+                listOfNotNull(sel?.let { i -> listOf(x(i) to 0f, x(i) to plotH) })
+            usualPlateSpot(
+                m.size.width.toFloat(), m.size.height.toFloat(), 3.dp.toPx(), y(b), y(a), 2.dp.toPx(), 4.dp.toPx(),
+                marks, dot, 7.dp.toPx(), strokes, left, size.width, -lane, plotH,
+            )?.let { (px, py) -> usualWord = m to Offset(px, py) }
         }
     }
     if (ticks.none { abs(it - yLo) < 1e-9 }) drawLine(c.grid, Offset(left, plotH), Offset(size.width, plotH), 1.dp.toPx())
@@ -296,15 +427,27 @@ private fun DrawScope.drawPlot(
         val m = tm.measure(tickWord(t), axis)
         drawText(m, topLeft = Offset(left - 8.dp.toPx() - m.size.width, yy - m.size.height / 2f))
     }
-    // x ticks
+    // x ticks (4.13 V7: under the row of note dots when the chart has notes)
+    val nb = if (d.notes.isEmpty()) 0f else NOTE_ROW.toPx()
     var nextLeft = Float.MAX_VALUE
     for ((i, word) in d.ticks.sortedByDescending { it.first }) {
         if (i !in 0 until n) continue
         val m = tm.measure(word, axis)
         val xx = (x(i) - m.size.width / 2f).coerceIn(left, size.width - m.size.width)
         if (xx + m.size.width + 8.dp.toPx() > nextLeft) continue // would touch the newer label: left out
-        drawText(m, topLeft = Offset(xx, plotH + 6.dp.toPx()))
+        drawText(m, topLeft = Offset(xx, plotH + 6.dp.toPx() + nb))
         nextLeft = xx
+    }
+    // 4.13 V7: a dot under each slot with a note (outlined, text-coloured, 6 dp; filled while that slot is selected), between
+    // the plot and the tick words, never over the data
+    if (d.notes.isNotEmpty()) {
+        val ring = 1.5.dp.toPx()
+        val r = 3.dp.toPx()
+        for ((i, _) in d.notes) {
+            if (i !in 0 until n) continue
+            val at = Offset(x(i), plotH + 4.dp.toPx() + r)
+            if (i == selected) drawCircle(c.text, r, at) else drawCircle(c.text, r - ring / 2f, at, style = Stroke(ring))
+        }
     }
 
     val series = c.series
@@ -342,6 +485,7 @@ private fun DrawScope.drawPlot(
         drawLine(c.text2, Offset(left, yy), Offset(size.width, yy), 1.5.dp.toPx(), pathEffect = PathEffect.dashPathEffect(floatArrayOf(6.dp.toPx(), 4.dp.toPx())))
         d.goalLabel?.let { l -> val m = tm.measure(l, axis); labelAt(m, Offset(left + 4.dp.toPx(), (yy - m.size.height - 2.dp.toPx()).coerceAtLeast(-lane)), c) }
     }
+    usualWord?.let { (m, at) -> labelAt(m, at, c) }
     // best / hardest rings
     for ((p, m, at) in markWords) {
         drawCircle(c.text, 7.dp.toPx(), p, style = Stroke(2.dp.toPx()))
@@ -358,6 +502,9 @@ private fun DrawScope.drawPlot(
 }
 
 private fun tickWord(v: Double) = Fmt.num(v, if (abs(v - v.roundToInt()) > 1e-6) 1 else 0)
+
+/** 4.13 V7: the row the note dots sit in, between the plot and the x-axis words (only on a chart with notes). */
+private val NOTE_ROW = 12.dp
 
 private fun DrawScope.drawRoundTop(col: Color, x: Float, top: Float, w: Float, h: Float, r: Float) {
     if (h <= 0f) return

@@ -117,7 +117,8 @@ class MotionReps(private val hi: Float = 0.10f, private val lo: Float = -0.06f, 
         s2 += (s1 - s2) * a
         level = s2
         if (s2 < lo) armed = true
-        if (armed && s2 > hi && tMs - lastRep >= gapMs) {
+        // 4.4 C18: no reps while the phone lies on a desk or sits in a bag
+        if (armed && s2 > hi && tMs - lastRep >= gapMs && !PhonePlace.blocksReps()) {
             reps++
             lastRep = tMs
             armed = false
@@ -149,7 +150,7 @@ class JumpReps(private val fallG: Float = 0.4f, private val landG: Float = 1.6f,
             if (tMs - fallFrom >= minFallMs) airborneUntil = tMs + 1_000
             fallFrom = -1
         }
-        if (airborneUntil >= 0 && g > landG && tMs <= airborneUntil && tMs - lastRep >= gapMs) {
+        if (airborneUntil >= 0 && g > landG && tMs <= airborneUntil && tMs - lastRep >= gapMs && !PhonePlace.blocksReps()) {
             reps++
             lastRep = tMs
             airborneUntil = -1
@@ -215,6 +216,10 @@ data class StillCfg(
     fun line() = "${if (on) 1 else 0},$minutes,$offFrom,$offTo,$snoozeUntil"
 
     companion object {
+        /** Round 5 P-88: the first waking hour (the hour the quiet time ends in counts). */
+        fun wakeFromH(c: StillCfg): Int = c.offTo / 60
+        /** Round 5 P-88: the hour after the last waking one (the hour the quiet time starts in counts; 24 = midnight). */
+        fun wakeToH(c: StillCfg): Int = if (c.offFrom > c.offTo) (c.offFrom + 59) / 60 else 24
         val CHOICES = listOf(30, 45, 60, 90)
 
         fun parse(s: String?): StillCfg {
@@ -232,6 +237,8 @@ data class StillCfg(
 enum class Quiet(val why: String) {
     OFF("switched off"), MOVING("moving"), VEHICLE("in a vehicle"), RECORDING("recording a workout"), CIRCUIT("doing a circuit"),
     DND("Do Not Disturb is on"), OFF_HOURS("off hours"), ASLEEP("asleep"), SNOOZED("snoozed"), STEPS("steps since: counting again"),
+    /** 4.4 C18: the phone lies on a desk, so its stillness says nothing about you. */
+    PHONE_DOWN("the phone is lying on a desk: only your band's steps can tell"),
 }
 
 /**
@@ -250,6 +257,16 @@ object StillMath {
         else -> minOfDay >= from || minOfDay < to
     }
 
+    /**
+     * 5.1.3: when the still alert's alarm next checks: the stretch's end, the snooze's end, and (the last check was held
+     * back: off hours, Do Not Disturb, a recording, a circuit, asleep, the phone down) the time that check said to look
+     * again ([heldUntil], StillNow.nextAt kept for the same stretch: the off hours' end, else 15 or 30 minutes on). Never
+     * sooner than a minute. Before 5.1.3 a held-back check came back every minute all night, each time reading files and
+     * the band's steps in the background.
+     */
+    fun nextCheck(start: Long, minutes: Int, snoozeUntil: Long, heldUntil: Long?, now: Long): Long =
+        maxOf(start + minutes * 60_000L, snoozeUntil, heldUntil ?: 0L, now + 60_000L)
+
     /** Milliseconds from [minOfDay] to the next time the clock reads [to]. */
     fun untilMinute(minOfDay: Int, to: Int): Long = (((to - minOfDay + 1440) % 1440).takeIf { it > 0 } ?: 1440) * 60_000L
 
@@ -266,6 +283,9 @@ object StillMath {
         if (!cfg.on) return StillNow(false, Quiet.OFF, 0, null)
         if (doing == Doing.VEHICLE) return StillNow(false, Quiet.VEHICLE, 0, null)
         if (stillSince == null || (doing != null && doing != Doing.STILL)) return StillNow(false, Quiet.MOVING, 0, null)
+        // 4.4 C18: a phone seen lying on a desk inside this still stretch has not moved since; without the band's steps
+        // nothing says whether its owner sat still
+        if (bandSteps == null && PhonePlace.onDeskThrough(stillSince, now, Out.pref(SenseKeys.DESK))) return StillNow(false, Quiet.PHONE_DOWN, 0, now + 15 * 60_000L)
         val period = cfg.minutes * 60_000L
         if ((phoneSteps ?: 0) > PHONE_STEPS_MOVED || (bandSteps ?: 0) > BAND_STEPS_MOVED) return StillNow(false, Quiet.STEPS, 0, now + period, restart = true)
         val start = max(stillSince, lastAlert)
@@ -319,6 +339,11 @@ object SitMath {
 data class CircuitRun(
     val start: Long, val end: Long, val names: List<String>, val reps: List<Int>, val targets: List<Int>,
     val restHr: Int?, val peakHr: Int?, val drop60: Int?,
+    /** 4.12 Q1: each counted rep's time per exercise, ms after [start] (from the sensor that counted it; empty for a timed
+     *  exercise, a typed count and circuits kept before 4.12). */
+    val repT: List<List<Int>> = emptyList(),
+    /** 4.12 Q5: each exercise's work span (ms after [start]: from, to); rest is the time between them. Empty before 4.12. */
+    val work: List<Pair<Int, Int>> = emptyList(),
 ) {
     val complete: Boolean get() = names.indices.all { (reps.getOrNull(it) ?: 0) >= (targets.getOrNull(it) ?: 0) }
     val rise: Int? get() = if (restHr != null && peakHr != null) peakHr - restHr else null
@@ -327,7 +352,8 @@ data class CircuitRun(
     /** Reps of the counted exercises (a plank's seconds are not reps). */
     val totalReps: Int get() = names.indices.sumOf { if (Moves.of(names[it])?.timed == true) 0 else reps.getOrElse(it) { 0 } }
 
-    fun line() = listOf(start, end, names.joinToString("|") { Exercise.clean(it) }, reps.joinToString("|"), targets.joinToString("|"), restHr ?: "", peakHr ?: "", drop60 ?: "").joinToString(",")
+    fun line() = (listOf(start, end, names.joinToString("|") { Exercise.clean(it) }, reps.joinToString("|"), targets.joinToString("|"), restHr ?: "", peakHr ?: "", drop60 ?: "") +
+        (if (repT.isEmpty() && work.isEmpty()) emptyList() else listOf(repT.joinToString("|") { it.joinToString(";") }, work.joinToString("|") { "${it.first};${it.second}" }))).joinToString(",")
 
     companion object {
         fun parse(s: String): CircuitRun? {
@@ -337,6 +363,8 @@ data class CircuitRun(
                 CircuitRun(
                     p[0].toLong(), p[1].toLong(), p[2].split('|'), p[3].split('|').map { it.toInt() }, p[4].split('|').map { it.toInt() },
                     p[5].toIntOrNull(), p[6].toIntOrNull(), p[7].toIntOrNull(),
+                    if (p.size > 8 && p[8].isNotEmpty()) p[8].split('|').map { g -> if (g.isEmpty()) emptyList() else g.split(';').map { it.toInt() } } else emptyList(),
+                    if (p.size > 9 && p[9].isNotEmpty()) p[9].split('|').map { w -> w.split(';').let { it[0].toInt() to it[1].toInt() } } else emptyList(),
                 )
             } catch (_: Exception) {
                 null
@@ -353,9 +381,61 @@ data class HourTile(val hour: Int, val steps: Int, val circuit: Boolean) {
     val lit: Boolean get() = circuit || steps >= 250
 }
 
+/**
+ * 6.0 C-86 / P-57: THE hours-moved number, read by MOVE, the Move reminder card and its page. Of the day's waking-hour
+ * tiles, "so far" = the hours already over, plus the hour you are in once it is lit (it cannot be missed yet); the rest are
+ * "to come", never counted as missed. [nowMin] = minutes since the lived day's date began (DayClock: past 24:00 when the
+ * day ends after midnight), so a 04:00 day end at 01:30 still reads its whole day. A past day is over: every hour so far.
+ */
+internal object HoursMoved {
+    data class Now(val lit: Int, val soFar: Int, val toCome: Int, val fromMin: Int, val toMin: Int, val done: Set<Int>, val asleep: Int = 0) {
+        /** "of 07:00 to 22:00 so far · 3 to come · 1 h asleep, not counted" (spaces, so a narrow line breaks between times, never inside one) */
+        fun window(): String = "of ${Fmt.clock(fromMin)} to ${Fmt.clock(Math.floorMod(toMin, 1440))}" + (if (toCome > 0) " so far · $toCome to come" else "") +
+            if (asleep > 0) " · $asleep h asleep, not counted" else ""
+        /** "10 of 12"; round 5 C-123: "0" while no hour is over yet (a late wake at 13:35 is not "0 of 0") */
+        fun count(): String = if (soFar == 0) "0" else "$lit of $soFar"
+    }
+
+    /** Round 4 C-65: an unlit hour in [asleep] (at least half of it inside a night or a nap) is neither moved nor missed. */
+    fun of(tiles: List<HourTile>, nowMin: Int?, asleep: Set<Int> = emptySet(), cfg: StillCfg? = null): Now? {
+        if (tiles.isEmpty()) return null
+        val awake = tiles.filter { it.lit || it.hour !in asleep }
+        val done = awake.filter { t -> nowMin == null || (t.hour + 1) * 60 <= nowMin || (t.lit && t.hour * 60 <= nowMin) }.map { it.hour }.toSet()
+        // round 5 P-88: the window ends where the quiet time starts (22:30), its last hour counted whole
+        val end = (tiles.last().hour + 1) * 60
+        val to = cfg?.offFrom?.takeIf { cfg.offFrom > cfg.offTo && it in (end - 59) until end } ?: end
+        // round 6 C-149: and starts where the quiet time ends (06:30 for quiet 23:00 to 06:30), its first hour counted whole
+        val start = tiles.first().hour * 60
+        val from = cfg?.offTo?.takeIf { cfg.offFrom > cfg.offTo && it in (start + 1) until (start + 60) } ?: start
+        return Now(awake.count { it.lit && it.hour in done }, done.size, awake.size - done.size, from, to, done, tiles.size - awake.size)
+    }
+
+    /** Round 4 C-65: the clock hours of [d] (24+ = after midnight) with at least half the hour inside one of [sleeps]. */
+    fun asleepHours(d: LocalDate, zone: ZoneId, hours: Iterable<Int>, sleeps: List<Sleep>): Set<Int> =
+        if (sleeps.isEmpty()) emptySet() else hours.filter { h ->
+            val a = d.atStartOfDay().plusHours(h.toLong()).atZone(zone).toInstant().epochSecond
+            val b = a + 3600
+            sleeps.sumOf { sl -> max(0L, min(b, sl.end.epochSecond) - max(a, sl.start.epochSecond)) } >= 1800
+        }.toSet()
+
+    /** The sleeps that can reach into [d]'s waking hours: the night it woke from, the next one (an early bedtime) and its naps. */
+    fun sleepsOf(s: UiState, d: LocalDate, zone: ZoneId): List<Sleep> {
+        val by = s.insight?.year.orEmpty().associateBy { it.date }
+        val read = HcFresh.day(s, d, zone)
+        val own = read?.let { r -> r.sleepStart?.let { a -> r.sleepEnd?.let { b -> Sleep(a, b, r.sleepMin ?: 0) } } }
+        return listOfNotNull(by[d]?.night ?: own, by[d.plusDays(1)]?.night) + by[d]?.naps.orEmpty()
+    }
+
+    /** Minutes since the lived day's date began, for [of] (today only). */
+    fun nowMin(clock: java.time.Clock): Int =
+        java.time.Duration.between(DayClock.today(clock).atStartOfDay(clock.zone).toInstant(), clock.instant()).toMinutes().toInt()
+}
+
 data class Tiles(
     val tiles: List<HourTile>, val lit: Int, val target: Int, val streak: Int,
     val repsToday: Map<String, Int>, val repsWeek: Map<String, Int>, val repsAll: Map<String, Int>,
+    /** 4.6 W2: tagged days inside the streak (frozen: they neither break nor extend it). */
+    val frozen: Int = 0,
 )
 
 /** L7 / A8: a cue from the heart-rate watchers. */
@@ -406,29 +486,145 @@ data class AlertCfg(val on: Boolean = false, val highStill: Int = 110, val floor
 }
 
 /**
- * A8: watches the band's live heart rate. High while still: at or over [AlertCfg.highStill] for 2 minutes without
- * moving. Low: at or under the floor for a minute. Left the zone: outside the chosen zone for 30 s after being in it.
- * Each kind at most once every 10 minutes.
+ * A8: watches the band's live heart rate. High while still: at or over [AlertCfg.highStill] for most of 2 minutes without
+ * moving ([MoveGate] says what counts as moving). Low: at or under the floor for most of a minute; round 7 C-164: never
+ * inside the usual sleep window ([AlertSleep]) and once per low stretch (a stretch ends when the rate has stayed over the
+ * floor for [LOW_ENDS_S], round 11 P-131: a missing reading neither ends nor restarts that count; one that began asleep
+ * is a sleeping low and gets no alert, also after the wake). Left the zone:
+ * outside the chosen zone for 30 s after being in it. High while still and left the zone at most once every 10 minutes
+ * each.
+ *
+ * Round 10 C-180: high and low needed the whole span UNBROKEN: one second on the other side of the line, or a reading
+ * missing for 3 s (a contact flicker), started the count over, so an uneven fast rhythm clearly over the line (155-195 at
+ * a 160 line, 88 % of seconds over) never alerted. Now each is a [Span]: it fires when the last [HIGH_S] (low: [LOW_S])
+ * seconds hold at least [HIGH_N] ([LOW_N]) fresh readings and [SHARE_PCT] % of them are over the line (under the floor).
+ * A missing reading never resets it; moving does (high), as asleep and a spent low stretch do (low); an alert starts it
+ * over.
+ *
+ * Round 10, the review's term 2: it is fed once per engine tick (BurnCtl.cues), and the tick is not always once a second
+ * (with the screen off a recording ticks on band packets at least 950 ms apart, so 1 or 2 s; a hold with no CPU lock ticks
+ * only while the phone is awake), so a fixed [HIGH_N] ([LOW_N]) could never be reached at a 2-s tick. "Enough readings" is
+ * now [enough]: [HIGH_N] or 5 in 6 of the ticks the window holds, whichever is fewer; the share is [share].
  */
 class HeartWatch {
-    private var highFrom = -1L
-    private var lowFrom = -1L
+    companion object {
+        /** Round 7 C-164: 10 minutes over the floor end a low stretch (a beat or two over it does not). */
+        const val LOW_ENDS_S = 600L
+        /** Round 10 C-180: the high alert's window, the fresh readings it needs in it, and the low alert's. */
+        const val HIGH_S = 120L
+        const val HIGH_N = 100
+        const val LOW_S = 60L
+        const val LOW_N = 50
+        /** Round 10 C-180: the share of the window's readings that must be over the line (under the floor). */
+        const val SHARE_PCT = 80
+        /** Term 2: under this many readings in the window the share must also beat chance ([share]). */
+        const val CHANCE_N = 45
+
+        /**
+         * Term 2: the window's [fresh] readings are enough among the [ticks] it holds (readings and ticks with none) over
+         * [span] seconds: [need], or 5 in 6 of the ticks ([need] / [span]) when that is fewer. Once a second a full window
+         * holds [span] + 1 ticks, so that is [need] exactly, as before; at a 2-s tick 51 of the high window's 61.
+         */
+        fun enough(fresh: Int, ticks: Int, span: Long, need: Int): Boolean = fresh >= need || fresh * span >= ticks.toLong() * need
+
+        /**
+         * [hits] of the window's [fresh] readings over the line (under the floor): [SHARE_PCT] %, and term 2: with fewer
+         * than [CHANCE_N] readings (a tick slower than once a second) the hits must also beat half of them by 2 x the
+         * square root of their number (4 standard errors; at [CHANCE_N] and over the 80 % already does), so an about-half
+         * rhythm cannot alert on a few samples: 34 of 41 (80 % is 33), 27 of 31 (25), 23 of 25 (20), and under 20 readings
+         * every one (the rule 5.2 had for the whole window).
+         */
+        fun share(hits: Int, fresh: Int): Boolean {
+            if (fresh <= 0 || hits * 100 < fresh * SHARE_PCT) return false
+            if (fresh >= CHANCE_N || hits == fresh) return true
+            val d = 2 * hits - fresh
+            return d > 0 && d * d >= 16 * fresh
+        }
+    }
+
+    /**
+     * Round 10 C-180: one alert's window. It opens at the first reading over the line ([add] with a hit) and holds the
+     * engine's ticks of the last [span] seconds (round 11 C-182: and the last tick at or before their start): readings over
+     * the line, readings not over it and (term 2, [gap]) ticks with no fresh reading. It is ready once open for the whole
+     * [span] with [enough] readings, [share] of them hits. A span with no hit left closes at its next reading (the next hit
+     * opens it afresh, so a rise after a quiet spell alerts a whole span later, as before).
+     */
+    private class Span(val span: Long, val need: Int) {
+        private var from = -1L
+        /** (second, 1 = a reading over the line, 0 = a reading not over it, -1 = a tick with no fresh reading) */
+        private val q = ArrayDeque<Pair<Long, Int>>()
+        private var hits = 0
+        private var fresh = 0
+
+        fun reset() { from = -1L; q.clear(); hits = 0; fresh = 0 }
+
+        /**
+         * Round 11 C-182: the last tick at or before the window's start stays in it (what it read held until the next tick):
+         * after a pause in ticks (path C, no CPU lock) the readings before the pause still count, so the first reading after
+         * it is never the whole window. Once a second (or at any tick that divides the span) that tick is the start itself.
+         */
+        private fun drop(sec: Long) {
+            while (q.size >= 2 && q[1].first <= sec - span) {
+                val k = q.removeFirst().second
+                if (k >= 0) fresh--
+                if (k == 1) hits--
+            }
+        }
+
+        /** Term 2: a tick with no fresh reading counts among the window's ticks; it never closes or restarts the window. */
+        fun gap(sec: Long) {
+            if (from < 0) return
+            q.addLast(sec to -1)
+            drop(sec)
+        }
+
+        fun add(sec: Long, hit: Boolean): Boolean {
+            if (from < 0) { if (!hit) return false; from = sec }
+            q.addLast(sec to if (hit) 1 else 0)
+            fresh++
+            if (hit) hits++
+            drop(sec)
+            if (hits == 0) { reset(); return false }
+            return sec - from >= span && enough(fresh, q.size, span, need) && share(hits, fresh)
+        }
+    }
+
+    private val high = Span(HIGH_S, HIGH_N)
+    private val low = Span(LOW_S, LOW_N)
     private var outFrom = -1L
     private var inZone = false
+    /** Round 7 C-164: this low stretch had its alert (or began asleep); [overFrom] = since when the rate is over the floor. */
+    private var lowSpent = false
+    private var overFrom = -1L
     private val last = HashMap<Cue, Long>()
 
-    fun feed(sec: Long, bpm: Int?, moving: Boolean, zones: Zones?, cfg: AlertCfg): Cue? {
-        if (!cfg.on || bpm == null) { highFrom = -1; lowFrom = -1; outFrom = -1; return null }
+    /** [asleep]: inside the usual sleep window now (round 7 C-164: no low alert then). */
+    fun feed(sec: Long, bpm: Int?, moving: Boolean, zones: Zones?, cfg: AlertCfg, asleep: Boolean = false): Cue? {
+        if (!cfg.on) { high.reset(); low.reset(); outFrom = -1; lowSpent = false; overFrom = -1; return null }
+        // round 10 C-180: moving starts the high window over, with or without a reading; asleep the low one
+        if (moving) high.reset()
+        if (asleep) low.reset()
+        // a missing reading no longer restarts high or low (the zone and the low stretch's end count from fresh readings);
+        // term 2: it counts as one of the windows' ticks; round 11 P-131: it neither ends nor restarts the low stretch's 10
+        // minutes over the floor (only a reading at or under the floor restarts them)
+        if (bpm == null) { high.gap(sec); low.gap(sec); outFrom = -1; return null }
         fun fire(c: Cue): Cue? {
             val l = last[c]
             if (l != null && sec - l < 600) return null
             last[c] = sec
             return c
         }
-        highFrom = if (bpm >= cfg.highStill && !moving) (if (highFrom < 0) sec else highFrom) else -1
-        lowFrom = if (bpm <= cfg.floor) (if (lowFrom < 0) sec else lowFrom) else -1
-        if (highFrom >= 0 && sec - highFrom >= 120) fire(Cue.HIGH_STILL)?.let { highFrom = -1; return it }
-        if (lowFrom >= 0 && sec - lowFrom >= 60) fire(Cue.LOW)?.let { lowFrom = -1; return it }
+        val highNow = !moving && high.add(sec, bpm >= cfg.highStill)
+        if (bpm <= cfg.floor) {
+            overFrom = -1
+            if (asleep) lowSpent = true
+        } else {
+            if (overFrom < 0) overFrom = sec
+            if (sec - overFrom >= LOW_ENDS_S) lowSpent = false
+        }
+        val lowNow = if (asleep || lowSpent) { low.reset(); false } else low.add(sec, bpm <= cfg.floor)
+        if (highNow) fire(Cue.HIGH_STILL)?.let { high.reset(); return it }
+        if (lowNow) fire(Cue.LOW)?.let { low.reset(); lowSpent = true; return it }
         val z = zones
         if (cfg.zone in 1..5 && z != null) {
             val inside = z.zoneOf(bpm) == cfg.zone
@@ -441,11 +637,112 @@ class HeartWatch {
     }
 }
 
-/** L7: the fat-burn band as a share of the maximum heart rate (220 - age), 60-70 % unless changed. */
+/**
+ * What counts as moving for "High while still". Before round 7: a recording, the phone's steps, a walk, run or ride, a
+ * circuit ([stepsOrRide]). Round 7 C-163 added the recovery test measuring ([measuring]: "stay still for 2 minutes"), a
+ * running heart test ([testing]) and the [AFTER_S] after an effort in zone 3 or above, so their own recovery test and the
+ * cool-down after a run no longer alert.
+ *
+ * Round 8 C-174: C-163 took any beat in zone 3 or above as that effort, so a still body at 150, 155 or 180 bpm (a fast
+ * rhythm, a fever, a panic attack) counted as moving for ever and never alerted, nor anything from 120 up without zones.
+ * The heart rate alone is never movement now: the [AFTER_S] window opens only after real movement, that is steps or a
+ * ride (or a recording or circuit) in zone 3 or above ([effortAt]: a walk at 100 bpm opens nothing), or the recovery
+ * test or a heart test ([testAt]: C-163's own case, whatever the rate). A spin bike or weights session with none of
+ * these alerts as a still body does; recording it keeps it quiet (the alerts page says so). Zone 3's floor is the zones'
+ * own: the recovery test's effort line (Engine's recovery.effortMin), [NO_ZONES_BPM] without zones.
+ */
+class MoveGate {
+    companion object {
+        const val AFTER_S = 600L
+        const val NO_ZONES_BPM = 120
+
+        /** The lowest bpm of zone 3 (as the recovery test's effort line). */
+        fun hardFrom(zones: Zones?): Int = zones?.bounds?.getOrNull(2) ?: NO_ZONES_BPM
+    }
+
+    /** The last second of movement in zone 3 or above (steps or a ride with a hard beat). */
+    private var effortAt = Long.MIN_VALUE / 2
+    /** The last second a recovery test that counts measured, or a heart test ran. */
+    private var testAt = Long.MIN_VALUE / 2
+    /** Round 9 C-178: the automatic test measuring now began within [AFTER_S] of real movement (null = none measuring). */
+    private var autoNear: Boolean? = null
+
+    /**
+     * One second: [bpm] the live beat (null = none); [measuring] the recovery test measuring, [auto] when it began by itself.
+     * Round 9 C-178: the automatic test starts on the heart rate alone (120 s in zone 3, then a dip), so a still, uneven
+     * fast heart (150 ± 5, drifting, an irregular rhythm) measured again and again and each one counted as moving for
+     * [AFTER_S]: one alert at 2 minutes, then none. It counts only when it began within [AFTER_S] of real movement in zone
+     * 3 ([effortAt]: the cool-down after a run or a ride), decided when it begins; the test the user starts with the button
+     * counts whatever the rate (C-163), and a heart test too.
+     */
+    fun moving(sec: Long, bpm: Int?, zones: Zones?, stepsOrRide: Boolean, measuring: Boolean, testing: Boolean, auto: Boolean = false): Boolean {
+        if (stepsOrRide && bpm != null && bpm >= hardFrom(zones)) effortAt = sec
+        autoNear = if (measuring && auto) autoNear ?: (sec - effortAt <= AFTER_S) else null
+        val test = measuring && (!auto || autoNear == true)
+        if (test || testing) testAt = sec
+        return stepsOrRide || test || testing || sec - effortAt <= AFTER_S || sec - testAt <= AFTER_S
+    }
+
+    /** BurnCtl's second: [recov] the recovery test as the live card shows it (RecoveryDetector.view), null = none measuring. */
+    fun live(sec: Long, bpm: Int?, zones: Zones?, stepsOrRide: Boolean, recov: RecoveryView?, testing: Boolean): Boolean =
+        moving(sec, bpm, zones, stepsOrRide, measuring = recov != null, testing = testing, auto = recov?.auto == true)
+}
+
+/**
+ * Round 7 C-164: the low alert rests in the usual sleep window, the one the wrist reminder uses (Pings, H13: tonight's
+ * plan from bed to wake, 23:00 to 07:00 before there is a plan, Reminders.asleepNow); never a window of its own.
+ */
+object AlertSleep {
+    const val BED_DEFAULT = 23 * 60
+    const val WAKE_DEFAULT = 7 * 60
+
+    fun asleep(t: Long, zone: ZoneId, plan: BedPlan?): Boolean =
+        Reminders.asleepNow(t, zone, plan?.bedMin ?: BED_DEFAULT, plan?.wakeMin ?: WAKE_DEFAULT)
+}
+
+/**
+ * Round 7 C-165: a running circuit goes on with the screen off in a pocket, as a pocket bench does: its tick (timed
+ * exercises, rest, the 60-s cool-down drop) stays on behind the record service (the hub's hold, [WORDS]), its counting
+ * sensor listens and the CPU stays awake. Battery rule: the hold ends with the circuit or at the cap, whichever comes
+ * first. The cap = the plan's own length ([planMs]: each timed exercise's seconds, [REP_MS] allowed for each counted rep,
+ * the rests and the cool-down minute) plus [MARGIN_MS], never over [MAX_MS]. Past the cap the circuit waits, as before,
+ * for Air Live on screen.
+ */
+object CircuitHold {
+    /** An allowance for one counted rep (slow pull-ups take 3 to 4 s), not a measurement. */
+    const val REP_MS = 5_000L
+    const val COOL_MS = 60_000L
+    const val MARGIN_MS = 10 * 60_000L
+    const val MAX_MS = 90 * 60_000L
+    /** The record service's words while a circuit holds it. */
+    const val WORDS = "Circuit"
+
+    fun planMs(p: Plan): Long = p.items.sumOf { if (it.timed) it.reps * 1_000L else it.reps * REP_MS } +
+        p.restS * 1_000L * max(0, p.items.size - 1) + COOL_MS
+
+    fun capMs(p: Plan): Long = min(planMs(p) + MARGIN_MS, MAX_MS)
+
+    /** True while [l] runs and its cap has not passed at [now]. */
+    fun holds(l: CircuitLive?, now: Long): Boolean = l != null && now - l.startedAt < capMs(l.plan)
+
+    /** The counting sensor listens in a set ([work]) on screen, or off screen while held. */
+    fun listens(work: Boolean, visible: Boolean, held: Boolean): Boolean = work && (visible || held)
+
+    /** The CPU lock: off screen while held (on screen the phone is awake anyway). */
+    fun lock(visible: Boolean, held: Boolean): Boolean = held && !visible
+
+    /** How long the CPU lock may last from [now]: to the cap, where it lets go by itself whatever else happens. */
+    fun lockMs(l: CircuitLive, now: Long): Long = max(1_000L, l.startedAt + capMs(l.plan) - now)
+}
+
+/**
+ * L7: the fat-burn band as a share of the maximum heart rate, 60-70 % unless changed. 6.0 C-58: the maximum in use
+ * ([max]: the zones' own, a measured one when its switch is on), 220 - age only without one.
+ */
 data class BurnBand(val loPct: Int = 60, val hiPct: Int = 70) {
     fun maxHr(age: Int) = 220 - age
-    fun lo(age: Int) = (maxHr(age) * loPct / 100.0).roundToInt()
-    fun hi(age: Int) = (maxHr(age) * hiPct / 100.0).roundToInt()
+    fun lo(age: Int, max: Int? = null) = ((max ?: maxHr(age)) * loPct / 100.0).roundToInt()
+    fun hi(age: Int, max: Int? = null) = ((max ?: maxHr(age)) * hiPct / 100.0).roundToInt()
     fun line() = "$loPct,$hiPct"
 
     companion object {
@@ -513,9 +810,11 @@ data class Gap(val date: LocalDate, val burned: Double?, val eaten: Double?, val
 
 data class FoodBalance(val today: Gap, val days: List<Gap>, val weekGap: Double?, val weekDays: Int, val kgEst: Double?)
 
-data class Weigh(val date: LocalDate, val kg: Double, val typed: Boolean)
+/** L11: one weigh-in. 4.8: [t] = its time when known (typed ones and Health Connect's), [origin] = the app that saved it. */
+data class Weigh(val date: LocalDate, val kg: Double, val typed: Boolean, val t: Long? = null, val origin: String? = null)
 
-data class WeightTrend(val weighs: List<Weigh>, val trend: List<Pair<LocalDate, Double>>, val perWeek: Double?, val latest: Double?, val target: Double?, val eta: LocalDate?)
+/** Round 5 C-102: [latest] = the last weigh-in; [trendKg] = the smoothed line's end ("Trend"); [perWeek] = the weigh-ins' own line. */
+data class WeightTrend(val weighs: List<Weigh>, val trend: List<Pair<LocalDate, Double>>, val perWeek: Double?, val latest: Double?, val target: Double?, val eta: LocalDate?, val trendKg: Double? = null)
 
 /** L12: movement outside workouts on one day: minutes moving, and the band's active calories minus its workouts' calories. */
 data class Neat(val date: LocalDate, val minutes: Int, val kcal: Double?)
@@ -526,6 +825,8 @@ data class NeatView(val today: Neat?, val days: List<Neat>, val avgMin: Double?,
 data class WeekNums(
     val from: LocalDate, val circuits: Int, val reps: Int, val answered: Int, val ignored: Int, val snoozed: Int, val longestSit: Int?,
     val burnMin: Int?, val fastH: Double?, val gap: Double?, val weight: Double?,
+    /** C-18: [gap] is the average a day over this many days with both numbers. */
+    val gapDays: Int = 0,
 )
 
 /** L14: the suggestion after a week. */
@@ -583,6 +884,8 @@ class BurnIn(
     val band: BurnBand,
     val age: Int?,
     val tileTarget: Int = 8,
+    /** 6.0 C-58: the maximum heart rate in use (Zones.max), null = 220 - age. */
+    val maxHr: Int? = null,
     val phoneMinutes: (LocalDate) -> IntArray? = { null },
     val marks: List<DoingMark> = emptyList(),
     val activeKcal: List<DayPoint> = emptyList(),
@@ -590,14 +893,34 @@ class BurnIn(
     val todayFoodHc: Double? = null,
     val workouts: List<Workout> = emptyList(),
     val hcWeights: List<DayPoint> = emptyList(),
+    /** 4.6 W2: tagged days (sick, injured, travel, festival, band off): the streak is frozen over them. */
+    val tags: Set<LocalDate> = DayTags.now.keys,
+    /** 4.8: Health Connect weigh-ins from any app (a smart scale), with times; from their first day on they replace the band
+     *  app's daily points ([hcWeights], the days' weight). Null = not read (the old points only). */
+    val scaleWeighs: ScaleWeighs? = null,
+    /** 4.8 R10: the weigh-ins kept out of the trend (outside your weigh-in routine and not included), epoch ms. */
+    val skipWeighs: Set<Long> = emptySet(),
+    /** 4.8: food eaten a day from any app in Health Connect (the app with the most that day); used where nothing was typed. */
+    val hcFood: Map<LocalDate, Double>? = null,
+    /**
+     * 5.2 V10 (B11): the hour the day ends (DayClock; 0 = midnight). The fat-loss day follows it: [today], [dateOf] and the
+     * days' minutes ([mins], [phoneMinutes]: DayClock.padded, minutes from the date's midnight running on past 24:00 to the
+     * day's end) are the day you lived; [dayStart] stays the date's midnight, so a minute index still reads as its clock time.
+     */
+    val end: Int = DayClock.endMin,
+    /** 6.0 C-119: a day older than [mins] holds ([BurnMath.MINS_DAYS]), read only when the streak walks back that far. */
+    val olderMins: (LocalDate) -> Minutes? = { null },
 ) {
-    val today: LocalDate = Instant.ofEpochMilli(now).atZone(zone).toLocalDate()
+    val today: LocalDate = DayClock.dayOfMs(now, zone, end)
     fun dayStart(d: LocalDate) = d.atStartOfDay(zone).toInstant().toEpochMilli()
-    fun dateOf(t: Long): LocalDate = Instant.ofEpochMilli(t).atZone(zone).toLocalDate()
+    fun dateOf(t: Long): LocalDate = DayClock.dayOfMs(t, zone, end)
 }
 
 object BurnMath {
     const val KCAL_PER_KG = 7_700.0
+
+    /** 6.0 C-119: days of minutes Engine hands BurnIn (today and the 35 before it). */
+    const val MINS_DAYS = 35L
 
     // ------------------------------------------------------------ L5
 
@@ -620,28 +943,37 @@ object BurnMath {
         max(b, p)
     }
 
-    fun litOn(hours: IntArray, runs: List<CircuitRun>, d: LocalDate, fromH: Int, toH: Int, zone: ZoneId): List<HourTile> {
-        val circuitHours = runs.filter { Instant.ofEpochMilli(it.start).atZone(zone).toLocalDate() == d }.map { Instant.ofEpochMilli(it.start).atZone(zone).hour }.toSet()
+    fun litOn(hours: IntArray, runs: List<CircuitRun>, d: LocalDate, fromH: Int, toH: Int, zone: ZoneId, end: Int = DayClock.endMin): List<HourTile> {
+        // 5.2 V10 (B11): the circuits of the day you lived, at their clock hour
+        val circuitHours = runs.filter { DayClock.dayOfMs(it.start, zone, end) == d }.map { Instant.ofEpochMilli(it.start).atZone(zone).hour }.toSet()
         return (fromH until max(fromH + 1, toH)).map { h -> HourTile(h, hours.getOrElse(h) { 0 }, h in circuitHours) }
     }
 
     fun tiles(i: BurnIn, fromH: Int, toH: Int): Tiles {
         val today = i.today
-        val tilesToday = litOn(hourSteps(i.mins[today], i.phoneMinutes(today)), i.runs, today, fromH, toH, i.zone)
+        val tilesToday = litOn(hourSteps(i.mins[today], i.phoneMinutes(today)), i.runs, today, fromH, toH, i.zone, i.end)
         // streak: days in a row at the target, counting back from yesterday (today joins once it reaches the target)
         var streak = 0
+        var frozen = 0
+        var held = 0
         var d = today.minusDays(1)
-        while (true) {
-            val m = i.mins[d]
+        val oldest = today.minusDays(400)
+        while (d.isAfter(oldest)) {
+            // 4.6 W2: a tagged day neither breaks nor extends the streak
+            if (d in i.tags) { held++; d = d.minusDays(1); continue }
+            // 6.0 C-119: past the days in [BurnIn.mins] the streak reads older days one by one, so it can pass 36
+            val m = i.mins[d] ?: if (d.isBefore(today.minusDays(MINS_DAYS))) i.olderMins(d) else null
             if (m == null && i.runs.none { i.dateOf(it.start) == d }) break
-            val lit = litOn(hourSteps(m, i.phoneMinutes(d)), i.runs, d, fromH, toH, i.zone).count { it.lit }
+            val lit = litOn(hourSteps(m, i.phoneMinutes(d)), i.runs, d, fromH, toH, i.zone, i.end).count { it.lit }
             if (lit < i.tileTarget) break
             streak++
+            frozen += held; held = 0
             d = d.minusDays(1)
         }
         val litToday = tilesToday.count { it.lit }
-        if (litToday >= i.tileTarget) streak++
-        val weekFrom = today.minusDays(6)
+        if (litToday >= i.tileTarget && today !in i.tags) streak++
+        // Round 5 C-116: "this week" on the Circuit page is one week: from Monday, as "Push, pull and legs" counts it
+        val weekFrom = today.minusDays(today.dayOfWeek.value - 1L)
         fun reps(rs: List<CircuitRun>): Map<String, Int> {
             val m = LinkedHashMap<String, Int>()
             for (r in rs) r.names.forEachIndexed { k, n -> m[n] = (m[n] ?: 0) + (r.reps.getOrNull(k) ?: 0) }
@@ -652,6 +984,7 @@ object BurnMath {
             reps(i.runs.filter { i.dateOf(it.start) == today }),
             reps(i.runs.filter { !i.dateOf(it.start).isBefore(weekFrom) }),
             reps(i.runs),
+            if (streak > 0) frozen else 0,
         )
     }
 
@@ -662,13 +995,14 @@ object BurnMath {
     // ------------------------------------------------------------ L8
 
     /** Taps on "ate", plus the set meal times on days without a tap within 90 minutes of them (when the nudge is on). */
-    fun meals(taps: List<Long>, cfg: MealCfg, from: LocalDate, to: LocalDate, now: Long, zone: ZoneId): List<Pair<Long, Boolean>> {
+    fun meals(taps: List<Long>, cfg: MealCfg, from: LocalDate, to: LocalDate, now: Long, zone: ZoneId, end: Int = DayClock.endMin): List<Pair<Long, Boolean>> {
         val out = taps.filter { it <= now }.map { it to true }.toMutableList()
         if (cfg.on) {
             var d = from
             while (!d.isAfter(to)) {
                 for (m in cfg.times) {
-                    val t = d.atStartOfDay(zone).toInstant().toEpochMilli() + m * 60_000L
+                    // 5.2 V10 (B11): a set time before the day's end is that night's (01:00 with 04:00 set = after midnight)
+                    val t = DayClock.clockOn(d, m, zone, end)
                     if (t > now) continue
                     if (taps.none { abs(it - t) <= 90 * 60_000L }) out += t to false
                 }
@@ -677,6 +1011,9 @@ object BurnMath {
         }
         return out.sortedBy { it.first }
     }
+
+    /** L8 / 6.0 C-118: steps in 10 minutes that make a walk after a meal (the Move page note and the bingo task say the same). */
+    const val WALK_STEPS = 800
 
     /**
      * L8: the walk after a meal is done when some 10 minutes in a row, starting 15 to 60 minutes after it, hold 800+
@@ -695,7 +1032,7 @@ object BurnMath {
             best = max(best, sum)
         }
         val done = when {
-            best >= 800 -> true
+            best >= WALK_STEPS -> true
             now < meal + 70 * 60_000L -> null
             !known -> null
             else -> false
@@ -708,7 +1045,8 @@ object BurnMath {
         val tapNext = taps.map { it + 20 * 60_000L }.filter { it > now }.minOrNull()
         if (!cfg.on) return tapNext
         val today = Instant.ofEpochMilli(now).atZone(zone).toLocalDate()
-        val planned = listOf(today, today.plusDays(1)).flatMap { d -> cfg.times.map { d.atStartOfDay(zone).toInstant().toEpochMilli() + it * 60_000L } }
+        // C-50 f: the set meal times on the wall clock (midnight plus N minutes is an hour off on a clock-change day)
+        val planned = listOf(today, today.plusDays(1)).flatMap { d -> cfg.times.map { WallClock.at(d, it, zone) } }
             .filter { t -> t + 20 * 60_000L > now && taps.none { abs(it - t) <= 90 * 60_000L } }
             .map { it + 20 * 60_000L }.minOrNull()
         return listOfNotNull(tapNext, planned).minOrNull()
@@ -716,7 +1054,7 @@ object BurnMath {
 
     // ------------------------------------------------------------ L9
 
-    fun fasting(marks: List<FastMark>, now: Long, zone: ZoneId): Fasting {
+    fun fasting(marks: List<FastMark>, now: Long, zone: ZoneId, end: Int = DayClock.endMin): Fasting {
         val m = marks.filter { it.t <= now }.sortedBy { it.t }
         val fasts = ArrayList<Pair<Long, Long>>()
         for (k in m.indices) {
@@ -728,8 +1066,9 @@ object BurnMath {
         val weekAgo = now - 7 * 86_400_000L
         val week = fasts.filter { it.second >= weekAgo }
         fun h(p: Pair<Long, Long>) = (p.second - p.first) / 3_600_000.0
-        val today = Instant.ofEpochMilli(now).atZone(zone).toLocalDate()
-        fun dayOf(t: Long) = Instant.ofEpochMilli(t).atZone(zone).toLocalDate()
+        // 5.2 V10 (B11): an eating window belongs to the day you lived (a late close at 01:00 stays on the evening's day)
+        val today = DayClock.dayOfMs(now, zone, end)
+        fun dayOf(t: Long) = DayClock.dayOfMs(t, zone, end)
         val windows = m.groupBy { dayOf(it.t) }.mapNotNull { (d, ms) ->
             val first = ms.firstOrNull { it.first }?.t ?: return@mapNotNull null
             val last = ms.lastOrNull { !it.first && it.t > first }?.t
@@ -761,7 +1100,7 @@ object BurnMath {
             val typed = typedBy[d]
             val burned = if (d == i.today) i.todayBurned ?: byDate[d]?.kcal else byDate[d]?.kcal
             val hc = if (d == i.today) i.todayFoodHc ?: byDate[d]?.food else byDate[d]?.food
-            return Gap(d, burned, typed ?: hc, typed != null)
+            return Gap(d, burned, typed ?: i.hcFood?.get(d) ?: hc, typed != null)
         }
         val days = (1..7L).map { gapOf(i.today.minusDays(it)) }.reversed()
         val withGap = days.filter { it.gap != null }
@@ -771,13 +1110,19 @@ object BurnMath {
 
     // ------------------------------------------------------------ L11
 
+    /** Round 6 C-102: each day's one weigh-in (a typed one wins on its day, else the day's last): Weight, All numbers and
+     *  Week against week all read this, so a typed weigh-in is the day's weight everywhere. */
+    fun dayWeighs(weighs: List<Weigh>): Map<LocalDate, Weigh> = weighs.groupBy { it.date }.mapValues { (_, v) -> v.firstOrNull { it.typed } ?: v.last() }
+
     /**
      * L11: weigh-ins (Health Connect's and typed; a typed one wins on its day) smoothed with a 10 % daily moving
-     * average, as the daily number jumps with water. The rate per week is the slope of that line over the last 28 days
-     * (3+ weigh-ins over 10+ days), and the date the target is reached at that rate (only when moving towards it).
+     * average, as the daily number jumps with water (the Trend). Round 5 C-102: Latest is the last weigh-in; the rate per
+     * week is the straight line through the weigh-ins of the last 28 days (3+ over 10+ days, ScaleMath.weighSlope, the
+     * Plateau check's method), and the date the target is reached from the last weigh-in at that rate (only when moving
+     * towards it).
      */
     fun weight(weighs: List<Weigh>, today: LocalDate, target: Double?): WeightTrend? {
-        val byDay = weighs.groupBy { it.date }.mapValues { (_, v) -> v.firstOrNull { it.typed } ?: v.last() }
+        val byDay = dayWeighs(weighs)
         if (byDay.isEmpty()) return null
         val first = byDay.keys.min()
         val trend = ArrayList<Pair<LocalDate, Double>>()
@@ -789,18 +1134,13 @@ object BurnMath {
             t?.let { trend += d to it }
             d = d.plusDays(1)
         }
-        val recent = trend.filter { !it.first.isBefore(today.minusDays(27)) }
-        val recentW = byDay.values.filter { !it.date.isBefore(today.minusDays(27)) }
-        var perWeek: Double? = null
-        if (recentW.size >= 3 && ChronoUnit.DAYS.between(recentW.minOf { it.date }, recentW.maxOf { it.date }) >= 10 && recent.size >= 2) {
-            val xs = recent.map { ChronoUnit.DAYS.between(today, it.first).toDouble() }
-            val ys = recent.map { it.second }
-            val mx = xs.average()
-            val my = ys.average()
-            val sxx = xs.sumOf { (it - mx) * (it - mx) }
-            if (sxx > 0) perWeek = xs.indices.sumOf { (xs[it] - mx) * (ys[it] - my) } / sxx * 7
-        }
-        val latest = trend.lastOrNull()?.second
+        val recentW = byDay.values.filter { !it.date.isBefore(today.minusDays(27)) && !it.date.isAfter(today) }
+        // round 5 C-102: ONE rate, the straight line through the weigh-ins themselves (ScaleMath.weighSlope, as the Plateau
+        // check), never the lagging smoothed line's slope (it read -0.26 kg a week beside Plateau's -0.50)
+        val perWeek = if (recentW.size >= 3 && ChronoUnit.DAYS.between(recentW.minOf { it.date }, recentW.maxOf { it.date }) >= 10)
+            ScaleMath.weighSlope(weighs, today.minusDays(27), today)?.times(7) else null
+        // round 5 C-102: Latest = the last weigh-in itself; the smoothed line's end is the Trend
+        val latest = byDay.values.filter { !it.date.isAfter(today) }.maxByOrNull { it.date }?.kg
         var eta: LocalDate? = null
         if (target != null && latest != null && perWeek != null && abs(perWeek) >= 0.05) {
             val need = target - latest
@@ -809,24 +1149,26 @@ object BurnMath {
                 if (days in 0.0..730.0) eta = today.plusDays(days.roundToInt().toLong())
             }
         }
-        return WeightTrend(byDay.values.sortedBy { it.date }, trend, perWeek, latest, target, eta)
+        return WeightTrend(byDay.values.sortedBy { it.date }, trend, perWeek, latest, target, eta, trend.lastOrNull()?.second)
     }
 
     // ------------------------------------------------------------ L12
 
     /** L12 for one day: minutes with 20+ steps outside the band's workouts, plus circuit minutes; calories as labelled. */
-    fun neat(d: LocalDate, m: Minutes?, workouts: List<Workout>, runs: List<CircuitRun>, active: Double?, zone: ZoneId): Neat? {
+    fun neat(d: LocalDate, m: Minutes?, workouts: List<Workout>, runs: List<CircuitRun>, active: Double?, zone: ZoneId, end: Int = DayClock.endMin): Neat? {
         if (m == null && active == null) return null
+        // 5.2 V10 (B11): [m] is the day you lived from [d]'s midnight (DayClock.padded); workouts and circuits of that day
         val start = d.atStartOfDay(zone).toInstant()
-        val dayWorkouts = workouts.filter { it.start.atZone(zone).toLocalDate() == d }
-        val inWorkout = BooleanArray(1440)
+        val dayWorkouts = workouts.filter { DayClock.dayOf(it.start, zone, end) == d }
+        val len = max(1440, m?.size ?: 0)
+        val inWorkout = BooleanArray(len)
         for (w in dayWorkouts) {
-            val a = ((w.start.toEpochMilli() - start.toEpochMilli()) / 60_000).toInt().coerceIn(0, 1440)
-            val b = ((w.end.toEpochMilli() - start.toEpochMilli()) / 60_000).toInt().coerceIn(0, 1440)
+            val a = ((w.start.toEpochMilli() - start.toEpochMilli()) / 60_000).toInt().coerceIn(0, len)
+            val b = ((w.end.toEpochMilli() - start.toEpochMilli()) / 60_000).toInt().coerceIn(0, len)
             for (k in a until b) inWorkout[k] = true
         }
-        val moving = m?.steps?.indices?.count { it < 1440 && !inWorkout[it] && m.steps[it] >= 20 } ?: 0
-        val circuitMin = runs.filter { Instant.ofEpochMilli(it.start).atZone(zone).toLocalDate() == d }.sumOf { ((it.end - it.start) / 60_000).toInt() }
+        val moving = m?.steps?.indices?.count { it < len && !inWorkout[it] && m.steps[it] >= 20 } ?: 0
+        val circuitMin = runs.filter { DayClock.dayOfMs(it.start, zone, end) == d }.sumOf { ((it.end - it.start) / 60_000).toInt() }
         val wk = dayWorkouts.mapNotNull { it.kcal }.sum()
         return Neat(d, moving + circuitMin, active?.let { max(0.0, it - wk) })
     }
@@ -835,7 +1177,7 @@ object BurnMath {
         val act = i.activeKcal.associate { it.date to it.value }
         val days = (0..28L).mapNotNull { k ->
             val d = i.today.minusDays(k)
-            neat(d, i.mins[d], i.workouts, i.runs, act[d], i.zone)
+            neat(d, i.mins[d], i.workouts, i.runs, act[d], i.zone, i.end)
         }.reversed()
         val past = days.filter { it.date.isBefore(i.today) }
         return NeatView(
@@ -866,7 +1208,7 @@ object BurnMath {
         val days = (0 until 7L).map { from.plusDays(it) }
         val sit = days.mapNotNull { d -> i.mins[d]?.let { m -> SitMath.blocks(m.hr, m.steps, skip = sleepSkip(i, d)).longest?.len } }.maxOrNull()
         val burn = if (lo != null && hi != null) days.mapNotNull { minutesIn(i.mins[it], lo, hi) }.takeIf { it.isNotEmpty() }?.sum() else null
-        val f = fasting(i.fasts, i.dayStart(to) - 1, i.zone)
+        val f = fasting(i.fasts, DayClock.startMs(to, i.zone, i.end) - 1, i.zone, i.end)
         val weekFasts = f.fasts.filter { inWeek(it.second) }
         val fastH = weekFasts.takeIf { it.isNotEmpty() }?.map { (it.second - it.first) / 3_600_000.0 }?.average()
         val byDate = i.days.associateBy { it.date }
@@ -875,7 +1217,8 @@ object BurnMath {
         val w = weight(weighsOf(i), to.minusDays(1), null)
         return WeekNums(
             from, runs.size, runs.sumOf { it.totalReps }, answered, ignored, snoozed, sit, burn, fastH,
-            gaps.takeIf { it.isNotEmpty() }?.sum(), w?.trend?.lastOrNull { !it.first.isBefore(from) }?.second,
+            // C-18: an average a day (weeks with different numbers of logged days compare), with the day count
+            gaps.takeIf { it.isNotEmpty() }?.average(), w?.trend?.lastOrNull { !it.first.isBefore(from) }?.second, gaps.size,
         )
     }
 
@@ -903,9 +1246,24 @@ object BurnMath {
         return { k -> ranges.any { k in it } }
     }
 
-    fun weighsOf(i: BurnIn): List<Weigh> =
-        i.hcWeights.map { Weigh(it.date, it.value, false) } + i.days.mapNotNull { d -> d.weight?.let { Weigh(d.date, it, false) } } +
-            i.weighs.map { Weigh(i.dateOf(it.first), it.second, true) }
+    fun weighsOf(i: BurnIn): List<Weigh> = weighsFrom(
+        i.scaleWeighs, i.hcWeights.map { Weigh(it.date, it.value, false) } + i.days.mapNotNull { d -> d.weight?.let { Weigh(d.date, it, false) } },
+        i.weighs, i.skipWeighs, i.zone, i.end,
+    )
+
+    /**
+     * 4.8: the weigh-ins the L11 trend uses: [scale] (any app, with times) from its first day on, the band app's daily points
+     * ([legacy]) before it (or all of them when [scale] is null), and the typed ones; a weigh-in whose time is in [skip]
+     * (R10: outside your routine, not included) is left out.
+     */
+    fun weighsFrom(scale: ScaleWeighs?, legacy: List<Weigh>, typed: List<Pair<Long, Double>>, skip: Set<Long>, zone: ZoneId, end: Int = DayClock.endMin): List<Weigh> {
+        val old = if (scale == null) legacy else legacy.filter { it.date.isBefore(scale.from) }
+        // 5.2 V10 (B11): a weigh-in belongs to the day you lived
+        val hc = scale?.rows.orEmpty().sortedBy { it.t }.filter { it.t.toEpochMilli() !in skip }
+            .map { Weigh(DayClock.dayOf(it.t, zone, end), it.v, false, it.t.toEpochMilli(), it.origin) }
+        val mine = typed.filter { it.first !in skip }.map { Weigh(DayClock.dayOfMs(it.first, zone, end), it.second, true, it.first) }
+        return old + hc + mine
+    }
 
     // ------------------------------------------------------------ L14
 
@@ -937,15 +1295,15 @@ object BurnMath {
             }
             return LevelUp(false, ch, "${week.size} circuits this week, $full in full")
         }
-        return LevelUp(null, emptyList(), "${week.size} circuits this week, $full in full: keep this level")
+        return LevelUp(null, emptyList(), "${week.size} circuits this week, $full in full: keep this plan")
     }
 
     // ------------------------------------------------------------ all of it
 
     fun compute(i: BurnIn): BurnIns {
         val today = i.today
-        val lo = i.age?.let { i.band.lo(it) }
-        val hi = i.age?.let { i.band.hi(it) }
+        val lo = i.age?.let { i.band.lo(it, i.maxHr) }
+        val hi = i.age?.let { i.band.hi(it, i.maxHr) }
         val mToday = i.mins[today]
         val nowMin = ((i.now - i.dayStart(today)) / 60_000).toInt()
         val vehicle = vehicleMinutes(i.marks, i.dayStart(today), i.now)
@@ -955,12 +1313,13 @@ object BurnMath {
             val d = today.minusDays(k)
             i.mins[d]?.let { m -> d to (SitMath.blocks(m.hr, m.steps, skip = sleepSkip(i, d)).longest?.len ?: 0) }
         }.reversed()
-        val fromH = (i.still.offTo + 59) / 60
-        val toH = if (i.still.offFrom > i.still.offTo) i.still.offFrom / 60 else 24
+        // round 5 P-88: an hour partly awake counts (quiet 22:30 to 07:00: the 22:00 hour is a waking hour), so no
+        // half hour falls between the hours moved and the quiet time
+        val fromH = StillCfg.wakeFromH(i.still)
+        val toH = StillCfg.wakeToH(i.still)
         val burnDays = if (lo != null && hi != null) (6 downTo 0L).map { minutesIn(i.mins[today.minusDays(it)], lo, hi) ?: 0 } else emptyList()
-        val mealList = meals(i.meals, i.mealCfg, today.minusDays(6), today, i.now, i.zone)
+        val mealList = meals(i.meals, i.mealCfg, today.minusDays(6), today, i.now, i.zone, i.end)
         val walks = mealList.map { (t, tapped) -> walk(t, tapped, i.now) { at -> stepsMinute(i, at) } }
-        val monday = today.with(TemporalAdjusters.previousOrSame(DayOfWeek.MONDAY))
         return BurnIns(
             sitting = sitting,
             sitDays = sitDays,
@@ -973,12 +1332,13 @@ object BurnMath {
             walks = walks,
             walksDone = walks.count { it.done == true },
             walksAll = walks.count { it.done != null },
-            fasting = fasting(i.fasts, i.now, i.zone),
+            fasting = fasting(i.fasts, i.now, i.zone, i.end),
             food = food(i),
             weight = weight(weighsOf(i), today, i.target),
             neat = neatView(i),
-            week = week(i, monday.minusWeeks(1), lo, hi),
-            weekBefore = week(i, monday.minusWeeks(2), lo, hi),
+            // round 6 P-101: the fat-loss week is WEEK's own 7 finished days (Week7) against the 7 before, as the story
+            week = week(i, Week7.days(today, true).first(), lo, hi),
+            weekBefore = week(i, Week7.before(today, true).first(), lo, hi),
             level = level(i.runs, i.plan, i.now),
         )
     }
@@ -1012,12 +1372,24 @@ object BurnMath {
  * apart are spread evenly over the minutes between them; a longer gap stays unknown rather than guessed.
  */
 object PhoneMinutes {
-    fun of(samples: List<CounterSample>, d: LocalDate, zone: ZoneId): IntArray? {
-        val start = d.atStartOfDay(zone).toInstant().toEpochMilli()
-        val end = start + 86_400_000L
+    // critic C-5: a day is midnight to midnight in its zone (23 or 25 hours on a DST change), not always 1440 minutes
+    fun of(samples: List<CounterSample>, d: LocalDate, zone: ZoneId): IntArray? =
+        of(samples, d.atStartOfDay(zone).toInstant().toEpochMilli(), Minutes.minutesIn(d, zone))
+
+    /**
+     * 5.2 V10 (B11): the phone's steps a minute of the day you lived [d], from [d]'s midnight as DayClock.padded counts it (the
+     * minutes before the day's end belong to the day before: -1). [end] 0 = [of] ([d]) itself.
+     */
+    fun lived(samples: List<CounterSample>, d: LocalDate, zone: ZoneId, end: Int = DayClock.endMin): IntArray? =
+        if (end == 0) of(samples, d, zone)
+        else of(samples, DayClock.startMs(d, zone, end), DayClock.minutesIn(d, zone, end))?.let { DayClock.padInts(it, d, zone, end, -1) }
+
+    /** The phone's steps a minute over [len] minutes from [start] (5.2 V10: the day you lived; -1 = no count that minute). */
+    fun of(samples: List<CounterSample>, start: Long, len: Int): IntArray? {
+        val end = start + len * 60_000L
         val s = samples.filter { it.t in (start - 600_000L)..end }.sortedBy { it.t }
         if (s.size < 2) return null
-        val out = IntArray(1440) { -1 }
+        val out = IntArray(len) { -1 }
         var any = false
         for (k in 1 until s.size) {
             val a = s[k - 1]
@@ -1028,7 +1400,7 @@ object PhoneMinutes {
             val m1 = ((b.t - start) / 60_000).toInt()
             val n = max(1, m1 - m0)
             for (m in m0 until m0 + n) {
-                if (m !in 0 until 1440) continue
+                if (m !in 0 until len) continue
                 out[m] = max(0, out[m]) + (inc / n).toInt()
                 any = true
             }

@@ -102,6 +102,7 @@ class SetupCtl(private val app: Context, private val host: Engine, private val h
         val all = Perm.entries.flatMap { it.runtime }.distinct()
         val granted = all.filter(::has).toSet()
         val pm = app.packageManager
+        PermSdk.now = Build.VERSION.SDK_INT // round 6 C-148: the Location row's words on Android 8 to 11
         return PermSnapshot(
             sdk = Build.VERSION.SDK_INT,
             granted = granted,
@@ -111,6 +112,8 @@ class SetupCtl(private val app: Context, private val host: Engine, private val h
             hc = prev?.hc ?: HcApp.AVAILABLE,
             hcWanted = prev?.hcWanted.orEmpty(),
             hcGranted = prev?.hcGranted.orEmpty(),
+            // 6.0 C-68: a cold start knows nothing of Health Connect's grants until [refresh] reads them
+            hcKnown = prev?.hcKnown ?: false,
             hcRefusals = prefs.getInt("hcRefusals", 0),
             usage = usageAccess(app),
             usageTries = prefs.getInt("usageTries", 0),
@@ -139,7 +142,7 @@ class SetupCtl(private val app: Context, private val host: Engine, private val h
                     }
                 } catch (_: Exception) { null }
             }
-            hc?.let { (a, w, g) -> s = s.copy(snap = s.snap.copy(hc = a, hcWanted = w, hcGranted = g)) }
+            hc?.let { (a, w, g) -> s = s.copy(snap = s.snap.copy(hc = a, hcWanted = w, hcGranted = g, hcKnown = true)) }
             then?.invoke()
         }
     }
@@ -280,6 +283,8 @@ class SetupCtl(private val app: Context, private val host: Engine, private val h
     /** The guide's main button. */
     private fun open() {
         val g = s.guide ?: return
+        // 6.0 C-142: Android 8's Health Connect step only explains (nothing to open): OK closes it
+        if (g.kind == GuideKind.HC_APP && g.links.isEmpty()) { opened = null; if (s.inFlow) advance() else s = s.copy(guide = null, back = null); return }
         g.askFirst?.let {
             wait = Wait.BACKGROUND
             host.hostAskPerms(arrayOf(it))

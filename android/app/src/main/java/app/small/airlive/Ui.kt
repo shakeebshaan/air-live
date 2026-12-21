@@ -20,7 +20,12 @@ data class UiState(
     val rrMs: Int? = null,
     val hrHistory: List<Int> = emptyList(),
     val hrPackets: Int = 0,
+    /** 6.0 C-68: seconds since the band link came up (0 when not linked): the first beat can take the engine's 12 s. */
+    val linkS: Int = 0,
     val hrStaleS: Int = 0,
+    /** 6.0 C-52: the band's newest real reading (never a simulated one) and its wall-clock time, kept when the link drops. */
+    val lastHr: Int? = null,
+    val lastHrAt: Long? = null,
     val lat: Double? = null,
     val lon: Double? = null,
     val accuracyM: Float? = null,
@@ -33,6 +38,8 @@ data class UiState(
     val hc: HcState = HcState.UNKNOWN,
     val history: BandDay? = null,
     val hcError: String? = null,
+    /** 6.0 C-53 (b): the types the last Health Connect read could not read (their numbers older or missing), null = all read. */
+    val hcPartial: HcPartial? = null,
     val recording: Boolean = false,
     val rows: Int = 0,
     val logName: String? = null,
@@ -68,6 +75,8 @@ data class UiState(
     val spm: Int? = null,
     val spmHistory: List<Int> = emptyList(),
     val phoneGap: PhoneGap? = null,
+    /** 5.1.2 A: the last 14 days' steps, band then phone (StepsMerge; empty until the engine has made them). */
+    val phoneDays: Map<java.time.LocalDate, DaySteps> = emptyMap(),
     val stepsAllowed: Boolean = true,
     val hasStepSensor: Boolean = true,
     val marks: List<DoingMark> = emptyList(),
@@ -75,8 +84,14 @@ data class UiState(
     val doingNote: String? = null,
     // 3.1 Insights: worked out on the phone from the band's days and the app's own day history
     val ins: Ins? = null,
+    /** Round 4 P-65: the stored back-dated sleep scores by night (ScoreHistory), for the score's usual range on SLEEP. */
+    val sleepScores: Map<java.time.LocalDate, Double> = emptyMap(),
+    /** 4.15.1: why the last work-out of the insights failed (InsErr.of), null when it worked. */
+    val insErr: String? = null,
     /** F3: the sleep the wearer needs a night, in minutes (8 h until changed on the SLEEP DEBT card). */
     val sleepNeed: Int = 480,
+    /** 6.0 row 3 (C-60): false while [sleepNeed] is the 8 h default (the screens say "default, set yours"). */
+    val sleepNeedSet: Boolean = false,
     /** F23 / F35: null = this phone cannot give older days; false = Health Connect's history permission can be asked. */
     val historyPerm: Boolean? = null,
     /** A15: the day the app was installed (the heartbeat odometer counts from it). */
@@ -90,12 +105,38 @@ data class UiState(
     /** A page to show now (a notification opened the app on it): the page and a counter so the same page can be asked twice. */
     val goPage: Int? = null,
     val goNonce: Int = 0,
+    /** 4.3: a tab and a screen id to show now (a shortcut, the tile, a widget, a tag, a 4.3 notification); id null = the tab itself. */
+    val goScreen: Pair<Int, String?>? = null,
     // 4.0: the permission state (Setup, Turn on, Settings > Permissions) and Settings (appearance, sounds)
     val setup: SetupUi = SetupUi(),
     val settings: AppSettings = AppSettings(),
+    // 4.1: the heart tests (Lab.kt): the running test, kept results, the tests' small settings
+    val lab: LabUi = LabUi(),
+    /** A21: the real maximum the zones use (null = 220 − age), set only while its switch is on. */
+    val realMax: Int? = null,
+    /** 4.11 O10: the threshold heart rate the zones use (null = from the maximum), set only while its setting picks one. */
+    val threshold: Int? = null,
+    /** L2 band buzz and A16 link health (LabBand.kt). */
+    val buzz: BuzzUi = BuzzUi(),
+    val link: LinkUi = LinkUi(),
+    // 4.1a: the all-day heart graph (HeartDay.kt): today merged minute by minute from the band's live readings and
+    // Health Connect, the last 3 minutes a second at a time (0 = no reading), the band's newest resting heart rate with
+    // its day (last 30 days), and a stamp that moves when today's merged minutes change
+    val heartToday: HeartDay? = null,
+    val live3: IntArray? = null,
+    val restLatest: Pair<Int, LocalDate>? = null,
+    val heartStamp: Long = 0L,
+    /** 4.2c: bumped when a note on the heart graph is added or removed (the graph reloads). */
+    val notesStamp: Long = 0L,
+    // 4.1b: AI insights from Groq (off by default; the key is never in the state, only its last 4 characters)
+    val ai: AiUi = AiUi(),
+    // 4.2: the last zone or win moment (G12, G13), shown for a moment by MomentsLayer while Zone and win moments is on
+    val moment: Moment? = null,
+    // 4.3: everything outside the app's screen (Outside.kt): the switches and each part's live state
+    val out: OutUi = OutUi(),
 ) {
-    /** A1: zones once the wearer's age and a resting heart rate (the band's, else typed) are known. */
-    val zones: Zones? get() = Zones.of(age, history?.restingHr ?: restTyped)
+    /** A1: zones once the wearer's age and a resting heart rate (the band's today, else its newest of 30 days, else typed) are known. */
+    val zones: Zones? get() = Zones.of(age, history?.restingHr ?: restLatest?.first ?: restTyped, realMax, threshold)
     val doing: Doing? get() = marks.lastOrNull()?.what
 }
 
@@ -141,6 +182,16 @@ interface Actions {
     fun heartNow(open: Boolean) {}
     /** 4.0: the screen on show (a tab name or an IA.md screen id). */
     fun onScreen(name: String) {}
+    // 4.1: the heart tests, the band buzz (L2)
+    fun lab(c: LabCmd) {}
+    fun buzz(c: BuzzCmd) {}
+    // 4.1b: AI insights and Ask your data
+    fun ai(c: AiCmd) {}
+    // 4.2c: notes on the heart graph; share a picture or a table through the Android share sheet (nothing uploaded)
+    fun note(c: NoteCmd) {}
+    fun shareFile(name: String, mime: String, bytes: ByteArray) {}
+    // 4.3: outside the app (widgets, tile, wallpaper, notifications, TV page, devices, export ...): Outside.kt
+    fun out(c: OutCmd) {}
 }
 
 /** 3.4b adds the objects' own sounds: a drip, a glug, a coin's chink, a ceramic clack, a wire's creak, the chime. */

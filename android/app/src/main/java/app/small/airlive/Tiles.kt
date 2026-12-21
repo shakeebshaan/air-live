@@ -5,8 +5,12 @@ import android.graphics.BitmapFactory
 import android.os.Handler
 import android.os.Looper
 import android.util.LruCache
+import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.graphics.ImageBitmap
+import androidx.compose.ui.graphics.asAndroidBitmap
 import androidx.compose.ui.graphics.asImageBitmap
 import java.io.File
 import java.net.HttpURLConnection
@@ -30,6 +34,8 @@ import kotlin.math.tan
  * attribution shown on the map, tiles cached at least 7 days, and no fetching of tiles the user is not looking at
  * (no prefetch, no offline download). This file does exactly that. The tile server sees only the map area viewed;
  * no heart rate, track or account goes with it. The no-map mode draws only the trail and needs no network.
+ * 4.10 D24: an offline map pack ([OfflineTiles], MapPack.kt) replaces the tile server while it is on: its tiles are drawn on
+ * the phone from one region file, and nothing is fetched for any part of the map.
  */
 
 /** Web Mercator, the tile grid every web map uses: lon/lat to pixels at a (fractional) zoom. */
@@ -63,29 +69,59 @@ object Mercator {
     fun metresPerPixel(lat: Double, z: Double): Double = 156_543.03392 * cos(Math.toRadians(lat)) / 2.0.pow(z)
 }
 
-/** Loads, caches and hands out OSM tiles. [version] goes up when a tile arrives, so only the map redraws. */
-class TileStore(ctx: Context) {
+/**
+ * 4.10 D24: an offline map pack that draws its own tiles on the phone (MapPackAndroid's Mapsforge renderer; made-up tiles in
+ * a render test). [render] runs on a worker thread; [instant] = cheap enough to draw on the calling thread (tests only).
+ */
+interface PackTiles {
+    /** Names this pack in the drawn-tile cache (a new download gets a new id). */
+    val id: String
+    /** The pack's area: tiles outside it are never drawn from it, nor fetched from a map server. */
+    val box: PackBox
+    val instant: Boolean get() = false
+
+    /** One 256-pixel tile, or null when it cannot be drawn. */
+    fun render(z: Int, x: Int, y: Int): ImageBitmap?
+}
+
+/** 4.10 D24: the offline map pack the maps draw from now, or null (the online map, when Street map is on). Main thread. */
+object OfflineTiles {
+    var pack: PackTiles? by mutableStateOf(null)
+}
+
+/**
+ * Loads, caches and hands out the map's tiles: OSM tiles, or (4.10 D24) while an offline map pack is on, the pack's own
+ * tiles drawn on the phone and never a map server. [version] goes up when a tile arrives, so only the map redraws. [dir]
+ * = the OSM tile cache (null = no disk cache, as in a render test); [packDir] = the cache of tiles drawn from a pack.
+ */
+class TileStore(private val dir: File?, private val packDir: File? = null) {
+    constructor(ctx: Context) : this(File(ctx.cacheDir, "tiles"), File(ctx.cacheDir, "packtiles"))
+
     val version = mutableIntStateOf(0)
     private val mem = LruCache<String, ImageBitmap>(64)
-    private val dir = File(ctx.cacheDir, "tiles")
     private val pending = HashSet<String>()
     private val failed = HashMap<String, Long>()
-    private val net = Executors.newFixedThreadPool(2)
+    private val net by lazy { Executors.newFixedThreadPool(2) { r -> Thread(r, "tiles").apply { isDaemon = true } } }
+    // a pack's tiles are drawn one at a time, at low priority (each takes a fraction of a second of CPU)
+    private val draw by lazy { Executors.newSingleThreadExecutor { r -> Thread(r, "packtiles").apply { isDaemon = true; priority = Thread.MIN_PRIORITY } } }
     private val main = Handler(Looper.getMainLooper())
 
     init {
         // tiles not looked at for 30 days are dropped; recently viewed ones stay for at least 7 days (the policy)
-        net.execute {
+        if (dir != null) net.execute {
             val old = System.currentTimeMillis() - 30L * 24 * 3600_000
             dir.walkBottomUp().forEach { if (it.isFile && it.lastModified() < old) it.delete() }
         }
     }
 
-    /** The tile if it is ready, otherwise null (and it is fetched once, from the cache or the server). Main thread only. */
+    /** The tile if it is ready, otherwise null (and it is fetched once, from the cache or the server). Main thread only.
+     *  While an offline map pack is on, only the pack is asked: a tile outside its area stays empty. */
     fun get(z: Int, x: Int, y: Int): ImageBitmap? {
         val n = 1 shl z
         if (y !in 0 until n) return null
         val xx = ((x % n) + n) % n
+        val p = OfflineTiles.pack
+        if (p != null) return packTile(p, z, xx, y)
         val key = "$z/$xx/$y"
         mem.get(key)?.let { return it }
         if (key in pending) return null
@@ -95,21 +131,65 @@ class TileStore(ctx: Context) {
         return null
     }
 
+    private fun packTile(p: PackTiles, z: Int, x: Int, y: Int): ImageBitmap? {
+        // the pack where it covers the tile; outside it nothing (the plain grid), never a map server
+        if (MapPack.source(true, p.box, z, x, y) != TileSrc.PACK) return null
+        val key = "pack:${p.id}/$z/$x/$y"
+        mem.get(key)?.let { return it }
+        if (p.instant) return p.render(z, x, y)?.also { mem.put(key, it) }
+        if (key in pending) return null
+        failed[key]?.let { if (System.currentTimeMillis() - it < 60_000) return null }
+        pending += key
+        draw.execute { drawPack(p, key, z, x, y) }
+        return null
+    }
+
+    private fun drawPack(p: PackTiles, key: String, z: Int, x: Int, y: Int) {
+        val f = packDir?.let { File(it, "${p.id}/$z/$x/$y.png") }
+        val kept = if (f != null && f.exists()) try { BitmapFactory.decodeFile(f.path)?.asImageBitmap() } catch (_: Exception) { null } else null
+        val img: ImageBitmap? = kept ?: (try { p.render(z, x, y) } catch (_: Exception) { null })?.also { drawn ->
+            if (f != null) try {
+                f.parentFile?.mkdirs()
+                val tmp = File(f.path + ".tmp")
+                tmp.outputStream().use { o -> drawn.asAndroidBitmap().compress(android.graphics.Bitmap.CompressFormat.PNG, 100, o) }
+                tmp.renameTo(f)
+            } catch (_: Exception) {}
+        }
+        main.post {
+            pending -= key
+            if (img != null) {
+                mem.put(key, img)
+                failed -= key
+                version.intValue++
+            } else {
+                failed[key] = System.currentTimeMillis()
+            }
+        }
+    }
+
+    /** Drops every tile drawn from a pack (the pack was removed or replaced): memory now, the disk cache off the main thread. */
+    fun dropPack() {
+        mem.snapshot().keys.filter { it.startsWith("pack:") }.forEach { mem.remove(it) }
+        failed.keys.removeAll { it.startsWith("pack:") }
+        packDir?.let { d -> net.execute { try { d.deleteRecursively() } catch (_: Exception) {} } }
+        version.intValue++
+    }
+
     private fun load(key: String) {
-        val f = File(dir, "$key.png")
+        val f = dir?.let { File(it, "$key.png") }
         val now = System.currentTimeMillis()
         var bytes: ByteArray? = null
-        if (f.exists() && now - f.lastModified() < KEEP_MS) bytes = try { f.readBytes() } catch (_: Exception) { null }
+        if (f != null && f.exists() && now - f.lastModified() < KEEP_MS) bytes = try { f.readBytes() } catch (_: Exception) { null }
         if (bytes == null) {
             bytes = fetch(key)
             if (bytes != null) {
-                try {
+                if (f != null) try {
                     f.parentFile?.mkdirs()
                     val tmp = File(f.path + ".tmp")
                     tmp.writeBytes(bytes)
                     tmp.renameTo(f)
                 } catch (_: Exception) {}
-            } else if (f.exists()) {
+            } else if (f != null && f.exists()) {
                 bytes = try { f.readBytes() } catch (_: Exception) { null } // offline: an old tile is better than none
             }
         }
@@ -127,6 +207,8 @@ class TileStore(ctx: Context) {
     }
 
     private fun fetch(key: String): ByteArray? {
+        // 4.14 Z3 / Z4: a line in the request ledger first; none at all in the zero-network build
+        if (!NetGate.note("Map tile", "https://tile.openstreetmap.org/$key.png", "GET", "User-Agent header: the app's name and its project page")) return null
         var c: HttpURLConnection? = null
         return try {
             c = URL("https://tile.openstreetmap.org/$key.png").openConnection() as HttpURLConnection

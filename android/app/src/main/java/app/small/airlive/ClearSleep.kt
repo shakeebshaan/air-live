@@ -24,7 +24,6 @@ import androidx.compose.material.icons.automirrored.rounded.TrendingUp
 import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.Bedtime
 import androidx.compose.material.icons.rounded.ChevronRight
-import androidx.compose.material.icons.rounded.EmojiEvents
 import androidx.compose.material.icons.rounded.Hotel
 import androidx.compose.material.icons.rounded.Info
 import androidx.compose.material.icons.rounded.PhoneAndroid
@@ -66,9 +65,9 @@ val SLEEP_IDS = setOf("night", "score", "debt", "rhythm", "helps", "sleepphone")
 
 // ---------------------------------------------------------------- shared with the Trends file (names start with sl / Sl)
 
-/** The day the screens show: the open past day, else the clock's date. */
+/** The day the screens show: the open past day, else the clock's date (4.13 V10: the day you are living, DayClock). */
 @Composable
-internal fun slToday(s: UiState): LocalDate = s.hist.past?.date ?: LocalDate.now(LocalClock.current)
+internal fun slToday(s: UiState): LocalDate = s.hist.past?.date ?: DayClock.today(LocalClock.current)
 
 /** "Mon 16 Nov" (+ the year when not this year, against the clock's year). */
 @Composable
@@ -80,19 +79,18 @@ internal fun slDateFn(): (LocalDate) -> String {
 internal fun slClock(t: Instant, zone: ZoneId): String = Fmt.clock(t.atZone(zone).toLocalTime())
 internal fun slClock(ms: Long, zone: ZoneId): String = slClock(Instant.ofEpochMilli(ms), zone)
 
-/** The usual of a day number at [date]: the middle half of the 30 days before it, 7 values at least (as SeriesData.usual). */
-internal fun slUsual(days: List<DayRec>, date: LocalDate, f: (DayRec) -> Double?): Pair<Double, Double>? =
-    slUsualOf(days.filter { it.date.isBefore(date) && !it.date.isBefore(date.minusDays(30)) }.mapNotNull(f))
+/**
+ * The usual of a day number at [date]: the middle half of the 30 days before it, 7 values at least (as SeriesData.usual);
+ * 4.6 W2: tagged days left out. 5.2 row 16 (P-16): the one usual, YourUsual.
+ */
+internal fun slUsual(days: List<DayRec>, date: LocalDate, f: (DayRec) -> Double?, skip: Set<LocalDate> = DayTags.now.keys): Pair<Double, Double>? =
+    slUsualOf(days.filter { YourUsual.inWindow(it.date, date) && it.date !in skip }.mapNotNull(f))
 
-internal fun slUsualOf(values: List<Double>): Pair<Double, Double>? {
-    if (values.size < 7) return null
-    val w = values.sorted()
-    return Stats.pctl(w, 0.25) to Stats.pctl(w, 0.75)
-}
+internal fun slUsualOf(values: List<Double>): Pair<Double, Double>? = YourUsual.ofValues(values)?.let { it.lo to it.hi }
 
 /** A number's value as the app writes it (DESIGN.md 2): "58 bpm", "6 h 27 m", "96.4 %", "+0.3 °C". */
 internal fun slValue(def: SeriesDef, v: Double): String = when (def.key) {
-    "spo2" -> Fmt.num(v, 1) + " %"
+    "spo2" -> Fmt.num(v, 1) + " %"
     "skin" -> Fmt.change(v, 1, "°C")
     "breath" -> Fmt.num(v, 1) + " a minute"
     "load" -> Fmt.num(v, 2) + "×"
@@ -103,7 +101,7 @@ internal fun slValue(def: SeriesDef, v: Double): String = when (def.key) {
 internal fun slDiff(def: SeriesDef, d: Double): String = when (def.key) {
     "sleep", "wear" -> Fmt.dur((d * 60).roundToInt())
     "deep", "rem", "debt" -> Fmt.dur(d.roundToInt())
-    "spo2" -> Fmt.num(d, 1) + " %"
+    "spo2" -> Fmt.num(d, 1) + " %"
     "skin" -> Fmt.num(d, 1) + " °C"
     "breath" -> Fmt.num(d, 1) + " a minute"
     "load" -> Fmt.num(d, 2) + "×"
@@ -111,11 +109,18 @@ internal fun slDiff(def: SeriesDef, d: Double): String = when (def.key) {
     else -> numLine(def, d)
 }
 
-/** The short vs-usual line of a list row: "normal for you", "3 bpm above your usual". */
-internal fun slVs(def: SeriesDef, v: Double, u: Pair<Double, Double>): String = when {
-    v > u.second -> "${slDiff(def, v - u.second)} above your usual"
-    v < u.first -> "${slDiff(def, u.first - v)} below your usual"
-    else -> "normal for you"
+/**
+ * The short vs-usual line of a list row: "normal for you", "3 bpm above your usual". 5.2 row 16 (P-16, C-48 a): judged
+ * as the row writes the number (YourUsual.step), the gap from the nearer end, the same as the Heart tab and the headline.
+ */
+internal fun slVs(def: SeriesDef, v: Double, u: Pair<Double, Double>): String {
+    val st = YourUsual.step(def)
+    val g = YourUsual.gap(v, u.first, u.second, st)
+    return when (YourUsual.side(v, u.first, u.second, st)) {
+        1 -> "${slDiff(def, g)} above your usual"
+        -1 -> "${slDiff(def, g)} below your usual"
+        else -> "normal for you"
+    }
 }
 
 /** The value header of a detail (DESIGN.md 3): big value + unit, status pill, a line, the source (with its (i)). */
@@ -181,25 +186,18 @@ internal fun slWait(s: UiState): CardState = if (s.hc == HcState.ERROR || s.hcEr
 // ---------------------------------------------------------------- the night shown
 
 /** One night: the day it ended on, the sleep, the band's stage rows of it (today only) and that day's line. */
-private class SlNight(val date: LocalDate, val sleep: Sleep, val stages: List<HcRow>, val rec: DayRec?)
+/** [older] = last night has not synced yet and this is the night before it (6.0 C-61: always named as its own night). */
+internal class SlNight(val date: LocalDate, val sleep: Sleep, val stages: List<HcRow>, val rec: DayRec?, val older: Boolean = false)
 
 /**
  * The band's main sleep that ended on the shown day or the day before: the band's day first (today's, or the past day's
  * as it was kept), else the newest night of the day history.
  */
-private fun slNight(s: UiState, today: LocalDate, zone: ZoneId): SlNight? {
-    fun ok(d: LocalDate) = !d.isAfter(today) && !d.isBefore(today.minusDays(1))
-    val b = s.day
-    val year = s.insight?.year.orEmpty()
-    if (b?.sleepMin != null && b.sleepStart != null && b.sleepEnd != null) {
-        val d = b.sleepEnd.atZone(zone).toLocalDate()
-        if (ok(d)) return SlNight(
-            d, Sleep(b.sleepStart, b.sleepEnd, b.sleepMin, b.deepMin, b.lightMin, b.remMin, b.awakeMin),
-            b.stages.filter { it.end.isAfter(b.sleepStart) && it.start.isBefore(b.sleepEnd) }, year.lastOrNull { it.date == d },
-        )
-    }
-    val r = year.lastOrNull { it.night != null && ok(it.date) } ?: return null
-    return SlNight(r.date, r.night!!, emptyList(), r)
+internal fun slNight(s: UiState, today: LocalDate, zone: ZoneId): SlNight? {
+    // 6.0 C-61 / C-70: one rule with the Today board (LastNight): the night that ended on the day shown, by the day's end,
+    // from a read made that day (HcFresh); before it syncs, the night before it, marked older
+    val p = LastNight.pick(HcFresh.day(s, today, zone), s.insight?.year.orEmpty(), today, zone, s.out.effort.nights)
+    return p.night ?: p.older
 }
 
 /** "6 h 27 m asleep, 33 min less than you need". */
@@ -209,14 +207,20 @@ private fun slHeadline(asleep: Int, need: Int): String = when {
     else -> "${Fmt.dur(asleep)} asleep, just what you need"
 }
 
-/** "Mon night 23:23 to Tue 06:18". */
-private fun slSpan(n: Sleep, zone: ZoneId): String {
+/**
+ * "Mon night 23:23 to Tue 06:18". Round 4/5 C-98: a sleep that starts after noon on the day it ends is that day's
+ * ("Wed 13:00 to 20:00"), never "the night before"; the Sleep tab and the Last night page say the same. Round 5 C-121:
+ * so is a daytime main sleep that starts from 06:00 on the day it ends ("Wed 08:00 to 15:00"); 00:00-05:59 is still the night before.
+ */
+internal fun slSpan(n: Sleep, zone: ZoneId): String {
     val end = n.end.atZone(zone).toLocalDate()
+    val st = n.start.atZone(zone)
+    if (st.toLocalDate() == end && st.hour >= 6) return "${Fmt.weekday(end)} ${slClock(n.start, zone)} to ${slClock(n.end, zone)}"
     return "${Fmt.weekday(end.minusDays(1))} night ${slClock(n.start, zone)} to ${Fmt.weekday(end)} ${slClock(n.end, zone)}"
 }
 
 /** Stage minutes in StageChart order (0 Awake, 1 REM, 2 Light, 3 Deep); null when the night came without stages. */
-private fun slTotals(n: Sleep): List<Int>? =
+internal fun slTotals(n: Sleep): List<Int>? =
     if (n.deep == null || n.light == null || n.rem == null) null else listOf(n.awake ?: 0, n.rem, n.light, n.deep)
 
 private fun slStageIndex(k: Kind): Int = when (k) { Kind.AWAKE -> 0; Kind.REM -> 1; Kind.LIGHT -> 2; else -> 3 }
@@ -234,6 +238,8 @@ private fun slPartName(n: String): String = when (n) {
 private fun slFactor(f: String): String = when {
     f.endsWith("+ steps") -> "days with $f"
     f.startsWith("bed before") -> "going to $f"
+    // 5.2 F10: the phone's day
+    f.endsWith(" of screen time") || f == "daylight before noon" -> "days with $f"
     else -> f.replace("3 pm", "15:00")
 }
 
@@ -242,7 +248,7 @@ private fun slFactorTitle(f: String): String = slFactor(f).replaceFirstChar { it
 /** "+24 min" / "−3 ms". */
 private fun slLinkChange(l: Link): String = Fmt.change(l.yes - l.no, 0, l.unit)
 
-private fun slLinkLine(l: Link): String {
+internal fun slLinkLine(l: Link): String {
     val up = l.yes >= l.no
     return when (l.outcome) {
         "deep sleep" -> "${if (up) "more" else "less"} deep sleep after ${slFactor(l.factor)}"
@@ -251,12 +257,14 @@ private fun slLinkLine(l: Link): String {
 }
 
 /** The link that moved its outcome most, for its share of the value without it. */
-private fun slTopLink(h: Helps): Link? = h.links.maxByOrNull { abs(it.yes - it.no) / max(1.0, abs(it.no)) }
+internal fun slTopLink(h: Helps): Link? = h.links.maxByOrNull { abs(it.yes - it.no) / max(1.0, abs(it.no)) }
 
 // ---------------------------------------------------------------- the tab (IA.md 2 Sleep)
 
 @Composable
 fun SleepTab(s: UiState) {
+    // 5.0: REDLINE's Sleep is the night board (RedlineSleep.kt); these cards stay one row away
+    if (LookNow.redline) { RlSleepTab(s); return }
     val clock = LocalClock.current
     val zone = clock.zone
     val today = slToday(s)
@@ -273,14 +281,21 @@ fun SleepTab(s: UiState) {
         n == null -> "Wear your band tonight; your sleep shows here in the morning."
         else -> slSpan(n.sleep, zone)
     }
-    TabScreen(3, s, head, sub) {
-        SlLastNightCard(s, n, zone)
-        SlScoreCard(s)
-        SlDebtCard(s, today)
-        SlRhythmCard(s, today)
-        SlHelpsCard(s)
-        SlPhoneCard(s, today, zone)
-    }
+    TabScreen(3, s, head, sub) { SleepCards(s) }
+}
+
+/** The Sleep tab's cards (also REDLINE's "All Sleep cards" screen). */
+@Composable
+internal fun ColumnScope.SleepCards(s: UiState) {
+    val zone = LocalClock.current.zone
+    val today = slToday(s)
+    val n = slNight(s, today, zone)
+    SlLastNightCard(s, n, zone)
+    SlScoreCard(s)
+    SlDebtCard(s, today)
+    SlRhythmCard(s, today)
+    SlHelpsCard(s)
+    SlPhoneCard(s, today, zone)
 }
 
 @OptIn(ExperimentalLayoutApi::class)
@@ -297,9 +312,11 @@ private fun SlLastNightCard(s: UiState, n: SlNight?, zone: ZoneId) {
     val sl = n.sleep
     val totals = slTotals(sl)
     val line = "asleep · ${slClock(sl.start, zone)} to ${slClock(sl.end, zone)} · in bed ${Fmt.dur(sl.inBed)}"
-    val desc = "Last night. ${Fmt.dur(sl.asleep)} asleep, $line." +
+    // round 6 C-149: a past day's (or an older) night is named as its own night, never "Last night"
+    val title = if (n.older || s.past) LastNight.name(n, zone) else "Last night"
+    val desc = "$title. ${Fmt.dur(sl.asleep)} asleep, $line." +
         (totals?.let { t -> " " + listOf(3, 2, 1, 0).joinToString(", ") { "${STAGES[it]} ${Fmt.dur(t[it])}" } + "." } ?: "")
-    SlRichCard(Icons.Rounded.Bedtime, "Last night", Fmt.dur(sl.asleep), "", line, desc, open) {
+    SlRichCard(Icons.Rounded.Bedtime, title, Fmt.dur(sl.asleep), "", line, desc, open) {
         if (totals != null && totals.sum() > 0) {
             Spacer(Modifier.height(12.dp))
             Row(Modifier.fillMaxWidth().height(12.dp).clip(Radius.full)) {
@@ -373,7 +390,7 @@ private fun SlScoreCard(s: UiState) {
     }
     val weak = sc?.parts?.filter { it.points < it.max }?.minByOrNull { it.points.toDouble() / it.max }
     SummaryCard(
-        Icons.Rounded.EmojiEvents, "Sleep score", sc?.score?.toString(),
+        Icons.Rounded.Bedtime, "Sleep score", sc?.score?.toString(),
         line = sc?.let { if (weak == null) "every part full · out of 100" else "lowest part: ${slPartName(weak.name).lowercase()}, ${weak.points} of ${weak.max}" },
         state = st ?: CardState.Normal,
     ) { nav.open("score") }
@@ -392,7 +409,7 @@ private fun SlDebtCard(s: UiState, today: LocalDate) {
     SummaryCard(
         Icons.Rounded.Schedule, "Sleep debt", d?.let { Fmt.dur(it.owed) },
         status = d?.let { if (it.owed == 0) Tone.GOOD to "None" else if (it.owed > 60) Tone.WATCH to "Watch" else null },
-        line = d?.let { "owed over the last 14 nights · your need ${slNb(Fmt.dur(it.need))}" },
+        line = d?.let { "owed ${debtWindow(it.nights)} · your need ${slNb(Fmt.dur(it.need))}" }, // round 5 C-121: the real count
         state = st ?: CardState.Normal,
     ) { nav.open("debt") }
 }
@@ -408,7 +425,7 @@ internal fun slNb(t: String): String = t.replace(' ', '\u00A0')
 internal fun slBigText(): Boolean = LocalDensity.current.fontScale > 1.5f
 
 private fun slRhythmPill(r: Rhythm): Pair<Tone, String> = when {
-    r.bedSd <= 30 -> Tone.GOOD to "Regular"
+    r.bedSd <= 30 -> Tone.GOOD to "Very regular"
     r.bedSd <= 60 -> Tone.NEUTRAL to "Fairly regular"
     else -> Tone.WATCH to "Irregular"
 }
@@ -441,19 +458,20 @@ private fun SlHelpsCard(s: UiState) {
     val l = h?.let { slTopLink(it) }
     val st = needs("helps", s)?.let { CardState.Needs(it) } ?: when {
         s.insight == null -> slWait(s)
-        l == null -> CardState.Empty("A link shows once it has 5 nights on each side · ${h?.nights ?: 0} nights so far")
+        // 4.6 N11: links tested but none passed the chance check say so
+        l == null -> CardState.Empty(Chance.line(h)?.let { "$it · ${h?.nights ?: 0} nights" } ?: "A link shows once it has 5 nights on each side · ${h?.nights ?: 0} nights so far")
         else -> null
     }
     SummaryCard(
         Icons.AutoMirrored.Rounded.TrendingUp, "What helps your sleep",
         l?.let { Fmt.change(it.yes - it.no) }, l?.unit ?: "",
-        line = l?.let { slLinkLine(it) },
+        line = l?.let { slLinkLine(it) + " · ${h?.links?.size ?: 0} of ${h?.tested ?: 0} passed the chance check" },
         state = st ?: CardState.Normal,
     ) { nav.open("helps") }
 }
 
 /** The phone-at-night line for the shown night (the night that ended on it or the day before). */
-private fun slPhoneNight(s: UiState, today: LocalDate): NightUse? =
+internal fun slPhoneNight(s: UiState, today: LocalDate): NightUse? =
     s.phone.nights.filter { !it.date.isAfter(today) && !it.date.isBefore(today.minusDays(1)) }.maxByOrNull { it.date }
 
 @Composable
@@ -497,13 +515,43 @@ private fun SlNightScreen(s: UiState) {
         from = "Your band, through Health Connect. The lowest heart rate and the nap comparison: worked out by Air Live on this phone.",
         good = "Stages are the band's estimate from your movement and heart rate.",
     )
-    DetailScreen("Last night", info) {
-        needs("night", s)?.let { NeedsBlock(it); return@DetailScreen }
+    // round 6 C-134: an older night (last night not synced yet) and a past day's night are titled by their own name
+    // (C-149: never "Last night" on a past day), with the tab's showing line above the header
+    val held = !s.past && HcFresh.day(s, today, zone)?.sleepHeld == true
+    DetailScreen(when { n != null && (n.older || s.past) -> LastNight.name(n, zone); s.past -> LastNight.name(today); else -> "Last night" }, info) {
+        // 4.4 C16: bed motion is the phone's own, so it can start before the band has a night here
+        needs("night", s)?.let { NeedsBlock(it); BedMotionSection(s); return@DetailScreen }
         if (n == null || sl == null) {
-            EmptyBlock(if (s.insight == null && s.day == null) "Reading your band's nights…" else "Wear your band tonight; your sleep shows here in the morning.")
+            // round 7 C-173 (C-53b): a failed or partial read says so, with what tries again (Engine's tick: a failed read
+            // after 30 s, 2 min, then every 5 min; a read that answered, each minute; both only while Air Live is on screen)
+            // and Try again, as the Sleep tab does: never "Wear your band tonight"
+            val failed = s.hcError != null && (s.insight == null || !s.past)
+            if (failed || !s.past && sleepUnread(s)) {
+                val a = LocalActs.current
+                EmptyBlock(
+                    if (failed) "Couldn't read Health Connect, so last night may be missing. Air Live reads again within 5 minutes while it is open, or tap Try again."
+                    else "Health Connect didn't answer for your sleep, so last night may be missing. Air Live asks again each minute while it is open, or tap Try again.",
+                    CardAction("Try again") { a.refreshHistory() },
+                )
+                BedMotionSection(s)
+                return@DetailScreen
+            }
+            // round 5 C-121: a short sleep that synced but is held until the user is up says so, here as on the Sleep tab
+            EmptyOrWait(if (s.insight == null && s.day == null) "Reading your band's nights…" else if (held) LastNight.HELD_WAIT else "Wear your band tonight; your sleep shows here in the morning.")
+            BedMotionSection(s)
             return@DetailScreen
         }
-        SlHeader(Fmt.dur(sl.asleep), "", line = "asleep · ${slSpan(sl, zone)}", source = "From your band")
+        // 4.11 Y7: a night whose times were corrected by hand says so, with the band's own times
+        // 6.0 C-63: the edit of the night shown, never today's on an older night; round 5: only when it is in the night
+        // shown (an edit the band's later night no longer matches is not applied, and the band's times show)
+        val edit = s.out.effort.nights[n.date]?.takeIf { e -> NightEdits.shows(sl, e) }
+        if (n.older && !s.past) { ToneLine(LastNight.showing(n, held, zone), Tone.WATCH); Spacer(Modifier.height(8.dp)) }
+        SlHeader(
+            Fmt.dur(sl.asleep), "",
+            // round 6 C-80: only the end that applied (a bed+wake edit on a night 6.0 joins can keep only the bed)
+            line = "asleep · ${slSpan(sl, zone)}" + (edit?.let { e -> " · " + NightEdits.words(sl, e) { slClock(it, zone) } } ?: ""),
+            source = if (edit != null) "From your band, times edited by you" else "From your band",
+        )
 
         // SLEEP-01, DATA-11
         Section("Asleep, in bed, bed and wake") {
@@ -540,12 +588,15 @@ private fun SlNightScreen(s: UiState) {
             }
         }
 
+        // 4.9 P3 sleep cycles, P4 wake-ups and your usual wake-up minute
+        CyclesStageSections(s)
+
         // F5, SLEEP-03, SLEEP-08
         val c = s.insight?.night?.takeIf { abs(Duration.between(it.start, sl.start).toMinutes()) < 180 }
         val heartInfo = InfoText(
             what = "Your heart rate through the night, and its lowest stretch: how low it went and when.",
             how = "Your band's heart rate in 5-minute steps; the lowest = the lowest 15 minutes in a row." +
-                (c?.let { " This night: ${it.low} bpm at ${slClock(it.lowAt, zone)}, ${Fmt.pct(it.frac * 100)} of the way into the night" + (it.dayAvg?.let { a -> ", ${Fmt.pct((1 - it.low.toDouble() / a) * 100)} under the day's $a bpm" } ?: "") + "." } ?: ""),
+                (c?.let { " This night: ${it.low} bpm at ${slClock(it.lowAt, zone)}, ${Fmt.pct(it.frac * 100)} of the way into the night" + (it.dayAvg?.let { a -> ", ${Fmt.pct((1 - it.low.toDouble() / a) * 100)} under ${dipAgainst(it)}, $a bpm" } ?: "") + "." } ?: ""),
             from = "Your band's heart rate by the minute; the lowest point worked out by Air Live on this phone.",
             good = "An early low is good recovery; a late one often follows a late meal, alcohol or late exercise.",
         )
@@ -555,26 +606,36 @@ private fun SlNightScreen(s: UiState) {
                 SlNightHeart(c, zone)
                 Spacer(Modifier.height(8.dp))
                 T(
-                    "Lowest ${c.low} bpm at ${slClock(c.lowAt, zone)}, ${Fmt.pct(c.frac * 100)} of the way into the night" +
+                    // round 5 P-77: named for what it is (the lowest 15 minutes in a row, not the lowest single minute the heart graph shows)
+                    "Lowest 15 minutes in a row ${c.low} bpm, at ${slClock(c.lowAt, zone)}, ${Fmt.pct(c.frac * 100)} of the way into the night" +
                         (c.usualFrac?.let { " (usually ${Fmt.pct(it * 100)})" } ?: "") + ".",
                     AirType.body,
                 )
-                c.dayAvg?.let { a -> T("${Fmt.pct((1 - c.low.toDouble() / a) * 100)} under the day's average of $a bpm.", AirType.body, color = air.text2) }
+                // round 6 C-127: names the day it measured against (the day before the night's lived date) and how
+                // round 7 P-109: the one dip (Insights.dipOf), as the sleep score and the Heart graph's Night dip read it
+                Insights.dipOf(c)?.let { x -> T("${Fmt.pct(x * 100)} under ${dipAgainst(c)} of ${c.dayAvg} bpm.", AirType.body, color = air.text2) }
                 Note("Worked out on this phone. Early is good recovery; late often follows a late meal, alcohol or late exercise.")
             }
         }
 
+        // 4.9 P6 wind-down slope, P13 fast-heart minutes while asleep, P14 waking heart response
+        CyclesHeartSections(s)
+
         // SLEEP-09, DATA-14, DATA-15
         Section("Night vitals") {
-            val b = s.day
+            // 6.0 C-75: the day's readings belong to the day shown; an older night never borrows them
+            val b = s.day?.takeIf { !n.older }
             val year = s.insight?.year.orEmpty()
             val rec = n.rec
+            // round 7 C-155: the band read's newest row stands in only when that row is this night's (its lived date), never
+            // an older night's value under this night's name
+            fun <T> own(v: T?, end: java.time.Instant?): T? = HeartFacts.onNight(v, end, n.date, n.sleep, zone)
             val vitals = listOf(
                 "rest" to (rec?.rest ?: b?.restingHr?.toDouble()),
-                "hrv" to (rec?.hrv ?: b?.hrvMs),
-                "breath" to (rec?.breath ?: b?.breathing),
-                "spo2" to (rec?.spo2 ?: b?.spo2),
-                "skin" to (rec?.skin ?: b?.skinTempDeltaC),
+                "hrv" to (rec?.hrv ?: own(b?.hrvMs, b?.hrvEnd)),
+                "breath" to (rec?.breath ?: own(b?.breathing, b?.breathingEnd)),
+                "spo2" to (rec?.spo2 ?: own(b?.spo2, b?.spo2End)),
+                "skin" to (rec?.skin ?: own(b?.skinTempDeltaC, b?.skinEnd)),
             )
             val nav = LocalNav.current
             RowGroup {
@@ -586,8 +647,8 @@ private fun SlNightScreen(s: UiState) {
                     SlNumberRow(
                         name, v?.let { slValue(def, it) },
                         when { v == null -> "no reading this night"; u == null -> "not enough nights yet for your usual"; else -> slVs(def, v, u) + " (${slRange(def, u)})" },
-                        if (v != null && u != null) toneOf(v, u.first, u.second, def.up) else null,
-                        if (v != null && u != null) toneWord(v, u.first, u.second, def.up) else "no usual yet",
+                        if (v != null && u != null) toneOf(v, u.first, u.second, def.up, YourUsual.step(def)) else null,
+                        if (v != null && u != null) toneWord(v, u.first, u.second, def.up, YourUsual.step(def)) else "no usual yet",
                         null, chevron = true,
                     ) { nav.open("number:$key") }
                 }
@@ -595,6 +656,9 @@ private fun SlNightScreen(s: UiState) {
             Spacer(Modifier.height(8.dp))
             Note("From your band. Tap one for its whole history.")
         }
+
+        // 4.9 P10 night oxygen spread
+        NightOxygenSection(s)
 
         // F21, SLEEP-12, SLEEP-13
         Section("Naps") {
@@ -614,6 +678,15 @@ private fun SlNightScreen(s: UiState) {
                 Note("Worked out on this phone from your band's naps.")
             }
         }
+        if (!s.past) AsleepSection(s)
+        // 4.9 P15 wind-down exercises that end when your heart settles
+        if (!s.past) WindDownSection(s)
+        // 4.3 H16: sleep sounds that fade when you do
+        if (!s.past) SleepSoundsSection(s)
+        // 4.5 P2 alarm against natural wake, P12 out of bed after
+        AlarmWakeSection(s)
+        // 4.4 C16: bed motion from the phone on the mattress
+        BedMotionSection(s)
     }
 }
 
@@ -628,7 +701,7 @@ private fun slRange(def: SeriesDef, u: Pair<Double, Double>): String = when (def
 private fun SlStageShares(t: List<Int>) {
     val asleep = (t[1] + t[2] + t[3]).coerceAtLeast(1)
     ValueRows(listOf(3, 2, 1, 0).map { i ->
-        Triple(STAGES[i], if (i == 0) "awake in the night" else "${Fmt.pct(t[i] * 100.0 / asleep)} of the time asleep", Fmt.dur(t[i]))
+        Triple(STAGES[i], if (i == 0) "awake in the night" else "${Fmt.share(t[i] * 100.0 / asleep)} of the time asleep", Fmt.dur(t[i]))
     })
 }
 
@@ -657,13 +730,13 @@ private fun SlScoreScreen(s: UiState) {
     val date = slDateFn()
     NumberDetail("sleepScore", s, "Sleep score", above = {
         val info = InfoText(
-            what = "Our own sleep score out of 100, from five parts of the night.",
-            how = "Length against your need 40 points, deep + REM share against 40 % of the night 20, time awake 15 (a point lost each minute after the first 15), bedtime against your usual of the 14 nights before 15, the heart's dip below the day 10." +
+            what = "Our own sleep score out of 100, from up to five parts of the night.",
+            how = "Length against your need 40 points, deep + REM share against 40 % of the night 20, time awake 15 (a point lost every 3 minutes after the first 15; none left at 60 min), bedtime against your usual of the 30 nights before 15, the heart's dip below the day 10." +
                 (sc?.let { " Last night: " + it.parts.joinToString(", ") { p -> "${slPartName(p.name).lowercase()} ${p.points} of ${p.max}" } + " = ${it.score}." } ?: ""),
             from = "Worked out by Air Live on this phone from your band's night and heart rate.",
             good = "Missing parts (a night without stages, no heart readings) are left out and the rest scaled to 100.",
         )
-        Section("Score and its five parts", info) {
+        Section("Score and its parts", info) {
             if (needs("score", s) != null) { NeedsBlock(needs("score", s)!!); return@Section }
             if (sc == null) { EmptyBlock("Wear your band tonight; your sleep score shows here in the morning."); return@Section }
             val night = s.insight?.year?.lastOrNull { it.date == sc.date }?.night
@@ -674,11 +747,11 @@ private fun SlScoreScreen(s: UiState) {
                 sc.parts.forEachIndexed { i, p ->
                     if (i > 0) Divider()
                     val text = when (p.name) {
-                        "LENGTH" -> (night?.let { "${Fmt.dur(it.asleep)} asleep of the ${Fmt.dur(s.sleepNeed)} you need" } ?: p.text) +
+                        "LENGTH" -> (night?.let { "${Fmt.dur(it.asleep)} asleep ${SleepNeed.ofNeed(s)}" } ?: p.text) +
                             (debt?.let { " · sleep debt ${Fmt.dur(it.owed)}" } ?: "")
-                        "DEEP + REM" -> night?.let { n -> if (n.deep != null && n.rem != null && n.asleep > 0) "${Fmt.pct((n.deep + n.rem) * 100.0 / n.asleep)} of the night in deep and REM sleep" else null } ?: p.text
+                        "DEEP + REM" -> night?.let { n -> if (n.deep != null && n.rem != null && n.asleep > 0) "${Fmt.share((n.deep + n.rem) * 100.0 / n.asleep)} of the night in deep and REM sleep" else null } ?: p.text
                         "AWAKE" -> night?.awake?.let { "${Fmt.dur(it)} awake in the night" } ?: p.text
-                        "HEART DIP" -> p.text.replace(" %", " %").replace("below the day", "lower than in the day")
+                        "HEART DIP" -> p.text.replace(" %", " %").replace("below the day", "lower than in the day")
                         else -> p.text
                     }
                     Column(Modifier.fillMaxWidth().padding(16.dp).semantics(mergeDescendants = true) {}) {
@@ -695,7 +768,8 @@ private fun SlScoreScreen(s: UiState) {
             }
             Spacer(Modifier.height(8.dp))
             if (debt != null) Note("Length counts your sleep against your need; the debt it leaves is on Sleep debt.")
-            night?.let { Note("Bedtime ${slClock(it.start, zone)}, up ${slClock(it.end, zone)}. Worked out on this phone (i).") }
+            // round 7 P-122: the page's one source tag is the header's "Worked out on this phone" with its (i)
+            night?.let { Note("Bedtime ${slClock(it.start, zone)}, up ${slClock(it.end, zone)}.") }
         }
     })
 }
@@ -721,10 +795,10 @@ private fun SlDebtScreen(s: UiState) {
         needs("debt", s)?.let { NeedsBlock(it); return@DetailScreen }
         val year = s.insight?.year.orEmpty()
         val nights = year.count { it.night != null && !it.date.isAfter(today) && !it.date.isBefore(today.minusDays(13)) }
-        if (d == null) EmptyBlock(if (s.insight == null) "Reading your band's nights…" else "Needs 3 nights in the last 14 · $nights so far")
+        if (d == null) EmptyOrWait(if (s.insight == null) "Reading your band's nights…" else "Needs 3 nights in the last 14 · $nights so far")
         else SlHeader(
             Fmt.dur(d.owed), "", if (d.owed == 0) Tone.GOOD to "None" else if (d.owed > 60) Tone.WATCH to "Watch" else null,
-            "owed over the last 14 nights · " + if (d.early == 0) "nothing to clear" else "${d.early} early night${if (d.early == 1) "" else "s"} (an hour more each) clear it",
+            "owed ${debtWindow(d.nights)} · " + if (d.early == 0) "nothing to clear" else "${d.early} early night${if (d.early == 1) "" else "s"} (an hour more each) clear it",
             "Worked out on this phone", info,
         )
 
@@ -755,18 +829,28 @@ private fun SlDebtScreen(s: UiState) {
                         T("Sleep you need a night", AirType.body)
                         Note("Kept on this phone · 15 minutes a step")
                     }
-                    SlStep(Icons.Rounded.Remove, "Need 15 minutes less", need > 360) { a.setSleepNeed((need - 15).coerceAtLeast(360)) }
+                    SlStep(Icons.Rounded.Remove, "Need 15 minutes less", need > SleepNeed.MIN) { a.setSleepNeed(SleepNeed.clamp(need - SleepNeed.STEP)) }
                     T(Fmt.dur(need), AirType.bodyStrong, Modifier.padding(horizontal = 8.dp).semantics { contentDescription = "Your need, ${Fmt.dur(need)}" })
-                    SlStep(Icons.Rounded.Add, "Need 15 minutes more", need < 600) { a.setSleepNeed((need + 15).coerceAtMost(600)) }
+                    SlStep(Icons.Rounded.Add, "Need 15 minutes more", need < SleepNeed.MAX) { a.setSleepNeed(SleepNeed.clamp(need + SleepNeed.STEP)) }
                 }
             }
             Spacer(Modifier.height(8.dp))
-            Note("Between 6 h and 10 h. The debt, the sleep score's length and readiness's sleep all count against it.")
+            // 6.0 row 3 (C-60): one range with Settings (SleepNeed), and the default says it is one
+            Note("Between 5 h and 11 h. The debt, the sleep score's length and readiness's sleep all count against it.")
+            if (!s.sleepNeedSet) Note("8 h is the default until you set yours.")
         }
 
         RowGroup {
             ListRow("Sleep debt, every day", "Ranges, a year earlier, every year", Icons.Rounded.Schedule, chevron = true) { nav.open("number:debt") }
         }
+        // 4.9 P7 your real sleep need, from nights with no alarm and no debt
+        RealNeedSection(s)
+        // 4.3 H15: the smart wake window
+        if (!s.past) WakeWindowSection(s)
+        // 4.9 P16 wake missions, P18 wake proof from the wrist (the wake window's alarm)
+        if (!s.past) WakeMissionSection(s)
+        // 4.5 P1: tonight's sleep opportunity from the phone's next alarm
+        if (!s.past) SleepOpportunitySection(s)
     }
 }
 
@@ -804,7 +888,7 @@ private fun SlRhythmScreen(s: UiState) {
         needs("rhythm", s)?.let { NeedsBlock(it); return@DetailScreen }
         val year = s.insight?.year.orEmpty()
         val nights = year.count { it.night != null && !it.date.isAfter(today) && !it.date.isBefore(today.minusDays(29)) }
-        if (r == null) EmptyBlock(if (s.insight == null) "Reading your band's nights…" else "Needs 5 nights in the last 30 · $nights so far")
+        if (r == null) EmptyOrWait(if (s.insight == null) "Reading your band's nights…" else "Needs 5 nights in the last 30 · $nights so far")
         else {
             SlHeader("±${r.bedSd}", "min", slRhythmPill(r), "how much your bedtime moves over ${r.nights.size} nights", "Worked out on this phone", info)
 
@@ -813,8 +897,8 @@ private fun SlRhythmScreen(s: UiState) {
                 var sel by remember { mutableStateOf<Int?>(null) }
                 val by = year.associateBy { it.date }
                 val dates = (29 downTo 0).map { today.minusDays(it.toLong()) }
-                val bed = dates.map { d -> by[d]?.night?.let { (Insights.bedMin(it, zone) - r.bedMed).toDouble() } }
-                val wake = dates.map { d -> by[d]?.night?.let { (Insights.bedMin(it, zone) + it.inBed - r.wakeMed).toDouble() } }
+                val bed = dates.map { d -> by[d]?.night?.let { Insights.wrapDiff(Insights.bedMin(it, zone) - r.bedMed).toDouble() } }
+                val wake = dates.map { d -> by[d]?.night?.let { Insights.wrapDiff(Insights.bedMin(it, zone) + it.inBed - r.wakeMed).toDouble() } }
                 val cd = ChartData(
                     ChartKind.LINE, bed, dates.map(date), dayTicks(dates, today), "minutes from your usual", { Fmt.change(it, 0, "min") },
                     "Bedtime and wake time against your usual, last 30 nights. Usual bedtime ${noon(r.bedMed)}, wake time ${noon(r.wakeMed)}. Bedtime spread plus or minus ${r.bedSd} minutes.",
@@ -829,7 +913,7 @@ private fun SlRhythmScreen(s: UiState) {
                 Note("0 = your usual; above it = later than usual, below = earlier. A gap is a night without the band.")
                 Spacer(Modifier.height(12.dp))
                 ValueRows(listOfNotNull(
-                    Triple("Usual bedtime", "the middle of your 30 nights", noon(r.bedMed)),
+                    Triple("Usual bedtime", "the middle of the 30 nights before your newest", noon(r.bedMed)),
                     Triple("Usual wake time", null, noon(r.wakeMed)),
                     Triple("Bedtime spread", r.label.lowercase().replaceFirstChar { it.uppercase() }, "±${r.bedSd} min"),
                     Triple("Wake time spread", null, "±${r.wakeSd} min"),
@@ -853,7 +937,7 @@ private fun SlRhythmScreen(s: UiState) {
             good = "A link, not a cause.",
         )
         Section("Daylight and your sleep", sunInfo) {
-            if (sun.isEmpty()) EmptyBlock("Shows once Air Live keeps your day's trail (Activity > Today's trail and places).")
+            if (sun.isEmpty()) EmptyBlock("Shows once Air Live keeps your day's trail (WORKOUTS > Trails).")
             else {
                 var sel by remember { mutableStateOf<Int?>(null) }
                 val dates = sun.map { it.date }
@@ -872,6 +956,10 @@ private fun SlRhythmScreen(s: UiState) {
                 Note("Worked out on this phone (i). A link, not a cause.")
             }
         }
+        // 4.7 P8: the worst night of the week
+        WorstNightSection(s)
+        // 4.9 P5 what a late night steals, P11 sleep by place, P9 jet-lag plan before a trip
+        HabitsRhythmSections(s)
     }
 }
 
@@ -883,17 +971,26 @@ private fun SlHelpsScreen(s: UiState) {
     val cost = s.insight?.cost
     val info = InfoText(
         what = "What the day before went with: your deep sleep and your heart rate variability the next morning.",
-        how = "Each night of the last 60 days is set against what the day before held (steps, a workout, late activity, bedtime, and what you logged: coffee after 15:00, alcohol, a late meal, a nap). A link shows only with 5 or more nights on each side." +
-            (h?.let { " Now: ${it.nights} nights, ${it.links.size} links." } ?: ""),
-        from = "Your band's nights and days and your quick log; worked out by Air Live on this phone.",
-        good = "A link, not a cause: it shows what went with better nights for you.",
+        how = "Each night of the last 60 days is set against what the day before held (steps, a workout, late activity, bedtime, and what you logged: coffee after 15:00, alcohol, a late meal, a nap). " +
+            "The phone's day counts too: screen time under your middle day (with Usage access), daylight before noon (the light sensor saw 1,000 lux or more for ${Insights.DAYLIGHT_MIN} minutes; it samples only while the screen is on and Phone at night's light switch is on, and a morning with under ${Insights.LIGHT_SAMPLED_MIN} minutes sampled is not known), a rainy day and a day hotter than your middle top temperature (from the weather Places keeps). A day without the reading is left out of that link, never counted as a no. " +
+            "Nights tagged sick, injured, travel, festival or band off, and nights after a tagged day, are left out. " +
+            "A link is tested only with 5 or more nights on each side: a Welch t-test of the nights after a yes day against the nights after a no day. Then the Benjamini-Hochberg correction runs over every link tested, at 1 false find in 10, and only the links that pass are shown." +
+            (h?.let { " Now: ${it.nights} nights, ${it.tested} links tested, ${it.links.size} passed" + (if (it.tagged > 0) "; ${it.tagged} tagged left out." else ".") } ?: ""),
+        from = "Your band's nights and days, your quick log, and the phone's screen time, light sensor and weather where they are on; worked out by Air Live on this phone.",
+        good = "A link, not a cause: it shows what went with better nights for you. Testing many habits at once makes a few look linked by luck alone; the correction keeps those out.",
     )
     DetailScreen("What helps your sleep", info) {
         needs("helps", s)?.let { NeedsBlock(it); return@DetailScreen }
+        // 4.6 N11: how many links were tested and how many passed the chance-link correction
+        ChanceGuardNote(s)
         // F10, SLEEP-14
         Section("What helps") {
             val links = h?.links.orEmpty().sortedByDescending { (it.yes - it.no) / max(1.0, abs(it.no)) }
-            if (links.isEmpty()) EmptyBlock(if (s.insight == null) "Reading your band's nights…" else "A link shows once it has 5 nights on each side · ${h?.nights ?: 0} nights so far.")
+            if (links.isEmpty()) EmptyOrWait(
+                if (s.insight == null) "Reading your band's nights…"
+                else if ((h?.tested ?: 0) > 0) "No link passed the chance check yet. More nights make a real link stand out."
+                else "A link shows once it has 5 nights on each side · ${h?.nights ?: 0} nights so far.",
+            )
             else {
                 RowGroup {
                     links.forEachIndexed { i, l ->
@@ -901,26 +998,34 @@ private fun SlHelpsScreen(s: UiState) {
                         val what = if (l.outcome == "deep sleep") "Deep sleep" else "Heart rate variability next morning"
                         ListRow(
                             slFactorTitle(l.factor),
-                            "$what: ${Fmt.num(l.yes)} against ${Fmt.num(l.no)} ${l.unit} without · ${l.nYes} and ${l.nNo} nights",
+                            "$what: ${Fmt.num(l.yes)} against ${Fmt.num(l.no)} ${l.unit} without · ${l.nYes} and ${l.nNo} nights · ${Chance.pWords(l.p)}",
                             value = slLinkChange(l),
                         )
                     }
                 }
                 Spacer(Modifier.height(8.dp))
-                Note("From ${h?.nights ?: 0} nights of the last 60 days. Worked out on this phone (i). A link, not a cause.")
+                // 5.2 W2: the tagged nights left out, counted
+                val left = h?.tagged?.takeIf { it > 0 }?.let { "; $it tagged ${if (it == 1) "night" else "nights"} left out" } ?: ""
+                Note("From ${h?.nights ?: 0} nights of the last 60 days$left. Worked out on this phone (i). A link, not a cause.")
             }
         }
+        // 4.7 N7: the bedtime version of sweet spots
+        BedtimeSweetSpot(s)
         // F11
         Section("What a bad night costs") {
-            if (cost == null) EmptyBlock(if (s.insight == null) "Reading your band's nights…" else "Needs 3 short nights and 3 good ones in the last 60 days.")
+            if (cost == null) EmptyOrWait(if (s.insight == null) "Reading your band's nights…" else "Needs 3 short nights and 3 good ones in the last 60 days.")
             else {
+                // 6.0 C-112: a difference counts only when it passes the chance check; the others say so
+                fun tested(key: String, words: String, change: String): Pair<String, String> =
+                    if (key in cost.passed) "$words · ${Chance.pWords(cost.p[key] ?: 1.0)}" to change
+                    else "$words · could be chance (${Chance.pWords(cost.p[key] ?: 1.0)})" to "No clear change"
                 ValueRows(listOfNotNull(
-                    cost.rest?.let { (a, b) -> Triple("Resting heart rate the next day", "${Fmt.bpm(a)} after short nights, ${Fmt.bpm(b)} after good ones", Fmt.change(a - b, 0, "bpm")) },
-                    cost.steps?.let { (a, b) -> Triple("Steps the next day", "${Fmt.count(a)} after short nights, ${Fmt.count(b)} after good ones", Fmt.change(a - b, 0, "steps")) },
-                    cost.stress?.let { (a, b) -> Triple("Stress minutes the next day", "${Fmt.dur(a.roundToInt())} after short nights, ${Fmt.dur(b.roundToInt())} after good ones", Fmt.change(a - b, 0, "min")) },
+                    cost.rest?.let { (a, b) -> tested("rest", "${Fmt.bpm(a)} after short nights, ${Fmt.bpm(b)} after good ones", Fmt.change(a - b, 0, "bpm")).let { Triple("Resting heart rate the next day", it.first, it.second) } },
+                    cost.steps?.let { (a, b) -> tested("steps", "${Fmt.count(a)} after short nights, ${Fmt.count(b)} after good ones", Fmt.change(a - b, 0, "steps")).let { Triple("Steps the next day", it.first, it.second) } },
+                    cost.stress?.let { (a, b) -> tested("stress", "${Fmt.dur(a.roundToInt())} after short nights, ${Fmt.dur(b.roundToInt())} after good ones", Fmt.change(a - b, 0, "min")).let { Triple("Stress minutes the next day", it.first, it.second) } },
                 ))
                 Spacer(Modifier.height(8.dp))
-                Note("Short = an hour or more under your need (${cost.shortN} nights); good = within 15 minutes of it or over (${cost.goodN} nights). Last 60 days, worked out on this phone.")
+                Note("Short = an hour or more under your need (${cost.shortN} nights); good = within 15 minutes of it or over (${cost.goodN} nights). Last 60 days, tagged days left out; each difference is tested (Welch t-test, Benjamini-Hochberg correction), worked out on this phone.")
             }
         }
     }
@@ -937,11 +1042,13 @@ private fun SlPhoneScreen(s: UiState) {
     val p = s.phone
     val last = slPhoneNight(s, today)
     val shown = p.nights.filter { !it.date.isAfter(today) }.sortedBy { it.date }.takeLast(7)
-    val deepPairs = shown.filter { it.deep != null }
-    val r = pearson(deepPairs.map { it.hourBefore.toDouble() }, deepPairs.map { it.deep!!.toDouble() })
+    // 6.0 C-112: the link is tested on the kept nights (60 days) and said only with 20+ nights and p < 0.05
+    val linkN = p.deepNights.size
+    val link = PhoneMath.deepLink(p.deepNights)
     val info = InfoText(
         what = "Your phone use around your band's nights: the hour before bed, in bed, and when the screen really went dark.",
-        how = "From the phone's screen on and off times (usage access) set against your band's sleep. Lights out = the end of the last screen use in the first 3 hours of the night." +
+        how = "From the phone's screen on and off times (usage access) set against your band's sleep. Lights out = the end of the last screen use in the first 3 hours of the night. " +
+            "The link between screen time in the hour before bed and deep sleep is a correlation over the nights of the last 60 days (each kept here, as the phone holds about a week of screen use), tested from ${PhoneMath.LINK_NIGHTS} nights and said only when chance alone would give it under 1 time in 20." +
             (last?.let { " Last night: ${it.hourBefore} min in the hour before, ${it.inBed} min in bed." } ?: ""),
         from = "This phone's screen use (never what you do inside apps) and your band's nights; worked out by Air Live.",
         good = "The bedroom check measures light and loudness only; no sound is kept.",
@@ -978,16 +1085,16 @@ private fun SlPhoneScreen(s: UiState) {
                                 "band's sleep ${slClock(n.bedStart, zone)}",
                                 n.deep?.let { "deep ${Fmt.dur(it)}" },
                             ).joinToString(" · "),
-                            value = "${Fmt.dur(n.inBed)} in bed",
+                            value = "${Fmt.dur(n.inBed)} on the phone in bed", // round 5 C-121: phone minutes, not time in bed
                         )
                     }
                 }
                 T(
                     when {
-                        r == null -> "The link between screen time before bed and deep sleep shows after 5 nights · ${deepPairs.size} so far."
-                        r <= -0.3 -> "More screen time in the hour before bed went with less deep sleep (${deepPairs.size} nights)."
-                        r >= 0.3 -> "More screen time in the hour before bed went with more deep sleep (${deepPairs.size} nights)."
-                        else -> "No clear link yet between screen time before bed and deep sleep (${deepPairs.size} nights)."
+                        link == null -> "The link between screen time before bed and deep sleep is tested from ${PhoneMath.LINK_NIGHTS} nights · $linkN so far."
+                        link.second < 0.05 && link.first < 0 -> "More screen time in the hour before bed went with less deep sleep ($linkN nights, ${Chance.pWords(link.second)})."
+                        link.second < 0.05 -> "More screen time in the hour before bed went with more deep sleep ($linkN nights, ${Chance.pWords(link.second)})."
+                        else -> "No clear link yet between screen time before bed and deep sleep ($linkN nights, ${Chance.pWords(link.second)})."
                     },
                     AirType.body,
                 )
@@ -995,6 +1102,9 @@ private fun SlPhoneScreen(s: UiState) {
                 Note("Lights out comes from the phone, sleep from the band. Worked out on this phone (i).")
             }
         }
+
+        // 4.9 T11 screen in the dark
+        ScreenDarkSection(s)
 
         // E9
         Section("Bedroom check") {
@@ -1004,7 +1114,8 @@ private fun SlPhoneScreen(s: UiState) {
                 SwitchRow("Bedroom check", "Light and loudness through the night while the phone charges; stops at 10:00", p.bedroom) { a.phone(PhoneCmd.Bedroom(it)) }
             }
             Spacer(Modifier.height(16.dp))
-            if (p.bedLog.size >= 4) SlBedroom(p.bedLog, zone)
+            if (s.past) Note("The bedroom check keeps the latest night only: it shows on today's Sleep page.")
+            else if (p.bedLog.size >= 4) SlBedroom(p.bedLog, zone)
             else Note("Start it at bedtime with the phone on charge (Android does not let the microphone start by itself). The night shows here in the morning.")
         }
     }
@@ -1045,4 +1156,14 @@ private fun SlBedroom(log: List<BedLog>, zone: ZoneId) {
     }
     Spacer(Modifier.height(8.dp))
     Note("Loudness from the microphone, not calibrated (against the phone's full scale); never recorded. Light from the phone's light sensor. A spike just before you woke is the likely cause.")
+}
+
+/**
+ * Round 6 C-127: what a night's dip is measured against, named: the waking average of the day before the night's lived date
+ * (Insights.dipDay: a 05:00 bedtime is measured against the day before it, never the morning the user slept through), or that
+ * day's band average when its minutes are not kept.
+ */
+internal fun dipAgainst(c: NightCurve): String {
+    val on = c.avgOn?.let { " on ${Fmt.weekday(it)} ${Fmt.dayMonth(it)}" } ?: " the day before"
+    return if (c.avgWhole) "your band's average heart rate$on" else "your waking average$on (08:00 to 22:00, until you went to bed)"
 }

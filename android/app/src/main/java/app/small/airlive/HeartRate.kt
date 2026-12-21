@@ -11,6 +11,17 @@ object HeartRate {
     /** contact: null when the band does not report skin contact. rrMs: beat-to-beat intervals in milliseconds. */
     data class Reading(val bpm: Int, val contact: Boolean?, val energyKj: Int?, val rrMs: List<Int>)
 
+    /**
+     * Critic C-26 (round 2): the heart rates a heart makes. A band or strap off the wrist can send 0 (and a broken one any
+     * value); a reading outside this range is no heart reading, so the live feeds drop it before any screen sees it.
+     */
+    val PLAUSIBLE: IntRange = 25..240
+
+    fun plausible(bpm: Int): Boolean = bpm in PLAUSIBLE
+
+    /** One beat's length in ms from a heart rate; null with no plausible rate (never a divide by 0). */
+    fun beatMs(bpm: Int?): Int? = bpm?.takeIf { plausible(it) }?.let { 60_000 / it }
+
     /** Parses one Heart Rate Measurement (0x2A37) packet. Returns null for a malformed packet. */
     fun parse(v: ByteArray): Reading? {
         if (v.isEmpty()) return null

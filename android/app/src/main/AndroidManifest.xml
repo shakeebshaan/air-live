@@ -26,6 +26,9 @@
     <uses-permission android:name="com.google.android.gms.permission.ACTIVITY_RECOGNITION" android:maxSdkVersion="28" />
     <!-- 3.0 D1: OpenStreetMap tiles under the heart trail: the only network use (the server sees the map area viewed) -->
     <uses-permission android:name="android.permission.INTERNET" />
+    <!-- 4.14 fix: Android 14+ refuses a JobScheduler job with a network condition unless the app holds this (normal, no
+         dialog); without it the 4.4 I4 nightly Drive backup was never scheduled on those phones -->
+    <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
 
     <!-- Band history that Google Health syncs into Health Connect (read only, stays on the phone) -->
     <uses-permission android:name="android.permission.health.READ_STEPS" />
@@ -69,6 +72,12 @@
 
     <!-- 3.2 D26: the day's trail starts by itself with Air Live closed only with "Allow all the time" (asked on its card) -->
     <uses-permission android:name="android.permission.ACCESS_BACKGROUND_LOCATION" />
+    <!-- 5.1 C: rooms at home, a Wi-Fi fingerprint: the signal strengths of the access points the phone hears (normal, no
+         dialog; the scan results also need location, already asked). BSSIDs are hashed before anything is stored. -->
+    <uses-permission android:name="android.permission.ACCESS_WIFI_STATE" />
+    <uses-permission android:name="android.permission.CHANGE_WIFI_STATE" />
+    <!-- 5.1 C rooms: Wi-Fi RTT distance (only on phones and routers that have it, foreground only); no neverForLocation, the distance places the phone in a room -->
+    <uses-permission android:name="android.permission.NEARBY_WIFI_DEVICES" tools:targetApi="tiramisu" />
     <!-- 3.2 D21: the safety check-in's one text to one chosen number, only after an unanswered "OK?" on a recorded outing -->
     <uses-permission android:name="android.permission.SEND_SMS" />
     <!-- 3.2 E4, E18: meeting times and titles (stay on the phone) -->
@@ -87,6 +96,52 @@
     <uses-feature android:name="android.hardware.bluetooth_le" android:required="true" />
     <uses-feature android:name="android.hardware.telephony" android:required="false" />
     <uses-feature android:name="android.hardware.microphone" android:required="false" />
+    <!-- 4.2 G21 Camera view (Show): the live readings over the camera preview; asked only when that screen is opened,
+         frames are shown and never kept. Never used for heart readings. -->
+    <uses-permission android:name="android.permission.CAMERA" />
+    <uses-feature android:name="android.hardware.camera" android:required="false" />
+
+    <!-- 4.3 "Outside the app": each asked in context, on the switch that needs it; none is a notification listener,
+         SMS read or accessibility service (Play Protect). -->
+    <!-- H4 / H21: on Android 16 the recording's or interval rounds' notification may become a status bar chip (Live Updates) -->
+    <uses-permission android:name="android.permission.POST_PROMOTED_NOTIFICATIONS" />
+    <!-- H15: the smart wake window's alarm (Settings > Alarms and reminders, one tap) and its alarm screen over the lock screen -->
+    <uses-permission android:name="android.permission.SCHEDULE_EXACT_ALARM" />
+    <uses-permission android:name="android.permission.USE_FULL_SCREEN_INTENT" />
+    <!-- H16: sleep sounds keep playing with the screen off -->
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MEDIA_PLAYBACK" />
+    <!-- H20: the heart rate repeater shows itself as a standard Bluetooth heart rate sensor (Nearby devices) -->
+    <uses-permission android:name="android.permission.BLUETOOTH_ADVERTISE" tools:targetApi="s" />
+    <!-- H22: Android wakes Air Live when the paired band comes into range (companion device pairing) -->
+    <uses-permission android:name="android.permission.REQUEST_OBSERVE_COMPANION_DEVICE_PRESENCE" />
+    <uses-permission android:name="android.permission.REQUEST_COMPANION_START_FOREGROUND_SERVICES_FROM_BACKGROUND" />
+    <uses-feature android:name="android.software.companion_device_setup" android:required="false" />
+    <!-- H19: breathing rounds as mindfulness sessions, GPS workouts as exercise sessions with their route (Air Live's own records only) -->
+    <uses-permission android:name="android.permission.health.WRITE_EXERCISE" />
+    <uses-permission android:name="android.permission.health.WRITE_EXERCISE_ROUTE" />
+    <uses-permission android:name="android.permission.health.WRITE_MINDFULNESS" />
+    <!-- I5: NFC tag buttons (read a tag that opens Air Live, write one) -->
+    <uses-permission android:name="android.permission.NFC" />
+    <uses-feature android:name="android.hardware.nfc" android:required="false" />
+    <!-- 5.2 B9 H6: the floating heart rate over other apps ("Display over other apps", asked on its own button; picture-in-picture needs none) -->
+    <uses-permission android:name="android.permission.SYSTEM_ALERT_WINDOW" />
+
+    <!-- 4.14 Z9: permissions this app DEFINES (it asks for none of them): an app that wants to read a group of Air Live's
+         worked-out numbers asks for it, Android asks you per app and group (dangerous), and Air Live's own allow list must
+         list it too -->
+    <permission
+        android:name="app.small.airlive.permission.READ_SCORES"
+        android:label="read your Air Live scores (readiness, sleep score, strain, training load, sleep debt)"
+        android:protectionLevel="dangerous" />
+    <permission
+        android:name="app.small.airlive.permission.READ_ZONES"
+        android:label="read your Air Live heart rate zones and today's minutes in each"
+        android:protectionLevel="dangerous" />
+    <!-- 4.14 Z12: a permission this app DEFINES for apps that ask for a wrist buzz (Android asks you; the allow list too) -->
+    <permission
+        android:name="app.small.airlive.permission.BUZZ_BAND"
+        android:label="ask Air Live for a buzz on your band"
+        android:protectionLevel="dangerous" />
 
     <!-- Health Connect app on Android 13 and older -->
     <queries>
@@ -96,10 +151,16 @@
             <action android:name="android.intent.action.MAIN" />
             <category android:name="android.intent.category.LAUNCHER" />
         </intent>
+        <!-- the phone's own text-to-speech engine (A9 and A11 calls, H9 voice coach): Android 11+ hides it without this -->
+        <intent>
+            <action android:name="android.intent.action.TTS_SERVICE" />
+        </intent>
     </queries>
 
     <application
+        android:name=".AirApp"
         android:allowBackup="false"
+        android:enableOnBackInvokedCallback="true"
         android:dataExtractionRules="@xml/data_rules"
         android:icon="@mipmap/ic_launcher"
         android:label="Air Live"
@@ -114,6 +175,15 @@
                 <action android:name="android.intent.action.MAIN" />
                 <category android:name="android.intent.category.LAUNCHER" />
             </intent-filter>
+            <!-- 4.4 I1 / I4: the page the phone's browser shows after Google sign-in links back here (airlive://signin) -->
+            <intent-filter>
+                <action android:name="android.intent.action.VIEW" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <category android:name="android.intent.category.BROWSABLE" />
+                <data android:scheme="airlive" android:host="signin" />
+            </intent-filter>
+            <!-- 4.3 H17: press and hold the icon: Record, Session, Breathing round, Marker. C-6: published at run time
+                 (OutGate.publishShortcuts) so each carries the app's token; a static shortcut's action any app could send -->
         </activity>
         <!-- Health Connect shows its permission screen only if the app explains its use of the data -->
         <activity
@@ -137,7 +207,7 @@
         <service
             android:name=".RecordService"
             android:exported="false"
-            android:foregroundServiceType="connectedDevice|location" />
+            android:foregroundServiceType="connectedDevice|location|mediaPlayback" />
         <!-- 3.0 C3: activity changes from Play services (sent through Air Live's own PendingIntent) -->
         <receiver
             android:name=".DoingReceiver"
@@ -154,6 +224,18 @@
                 <action android:name="android.intent.action.MY_PACKAGE_REPLACED" />
             </intent-filter>
         </receiver>
+        <!-- 5.2 B4 (E11): the Wi-Fi place log: a network callback by PendingIntent (the phone joined a Wi-Fi) and a 15-minute job -->
+        <receiver
+            android:name=".WifiLogReceiver"
+            android:exported="false" />
+        <service
+            android:name=".WifiLogJob"
+            android:exported="false"
+            android:permission="android.permission.BIND_JOB_SERVICE" />
+        <!-- 5.1 A2: the day's still fixes (a low-power Fused location request by PendingIntent while still; no service) -->
+        <receiver
+            android:name=".StayReceiver"
+            android:exported="false" />
         <!-- 3.2 D26: GPS for the day's trail, only while moving -->
         <service
             android:name=".TrailService"
@@ -162,6 +244,11 @@
         <!-- 3.4 M1: the read-back of older months, carried on by Android while the app is closed (Health Connect's background read) -->
         <service
             android:name=".FillJob"
+            android:exported="false"
+            android:permission="android.permission.BIND_JOB_SERVICE" />
+        <!-- 5.1.2: Air Live's 15-minute check with the app closed (step counter, the walk it saw, the recording health log) -->
+        <service
+            android:name=".RecCheckJob"
             android:exported="false"
             android:permission="android.permission.BIND_JOB_SERVICE" />
         <!-- 3.2 E9: the bedroom check, started by a tap at bedtime -->
@@ -199,6 +286,188 @@
                 <action android:name="android.bluetooth.headset.profile.action.CONNECTION_STATE_CHANGED" />
             </intent-filter>
         </receiver>
+        <!-- ================= 4.3 Outside the app ================= -->
+        <!-- H2: home-screen widgets (live heart rate; rings, last night's sleep and readiness) -->
+        <receiver
+            android:name=".HeartWidget"
+            android:exported="true"
+            android:label="Air Live heart rate">
+            <intent-filter>
+                <action android:name="android.appwidget.action.APPWIDGET_UPDATE" />
+            </intent-filter>
+            <meta-data
+                android:name="android.appwidget.provider"
+                android:resource="@xml/widget_heart" />
+        </receiver>
+        <receiver
+            android:name=".TodayWidget"
+            android:exported="true"
+            android:label="Air Live today">
+            <intent-filter>
+                <action android:name="android.appwidget.action.APPWIDGET_UPDATE" />
+            </intent-filter>
+            <meta-data
+                android:name="android.appwidget.provider"
+                android:resource="@xml/widget_today" />
+        </receiver>
+        <!-- H3: live wallpaper -->
+        <service
+            android:name=".AirWallpaper"
+            android:exported="true"
+            android:label="Air Live heart"
+            android:permission="android.permission.BIND_WALLPAPER">
+            <intent-filter>
+                <action android:name="android.service.wallpaper.WallpaperService" />
+            </intent-filter>
+            <meta-data
+                android:name="android.service.wallpaper"
+                android:resource="@xml/wallpaper" />
+        </service>
+        <!-- H5: bedside screen saver (Android's screen saver while charging) -->
+        <service
+            android:name=".BedsideDream"
+            android:exported="true"
+            android:label="Air Live bedside"
+            android:permission="android.permission.BIND_DREAM_SERVICE">
+            <intent-filter>
+                <action android:name="android.service.dreams.DreamService" />
+                <category android:name="android.intent.category.DEFAULT" />
+            </intent-filter>
+        </service>
+        <!-- H6: floating heart rate: a picture-in-picture window over other apps (no "display over other apps" needed) -->
+        <activity
+            android:name=".FloatActivity"
+            android:exported="false"
+            android:label="Air Live heart rate"
+            android:excludeFromRecents="true"
+            android:launchMode="singleTask"
+            android:taskAffinity="app.small.airlive.float"
+            android:resizeableActivity="true"
+            android:supportsPictureInPicture="true"
+            android:configChanges="orientation|screenSize|smallestScreenSize|screenLayout|uiMode"
+            android:theme="@android:style/Theme.Material.NoActionBar" />
+        <!-- H8: quick settings tile -->
+        <service
+            android:name=".HeartTile"
+            android:exported="true"
+            android:icon="@drawable/ic_tile"
+            android:label="Air Live"
+            android:permission="android.permission.BIND_QUICK_SETTINGS_TILE">
+            <intent-filter>
+                <action android:name="android.service.quicksettings.action.QS_TILE" />
+            </intent-filter>
+            <meta-data
+                android:name="android.service.quicksettings.ACTIVE_TILE"
+                android:value="true" />
+        </service>
+        <!-- H10, H13, H15: the briefs', reminders' and wake window's alarms -->
+        <receiver
+            android:name=".PingReceiver"
+            android:exported="false" />
+        <!-- 4.5: the alarms of the evening, the Today board and the day's plans (P1, P17, U3, U10, T3 ...) -->
+        <receiver
+            android:name=".DailyReceiver"
+            android:exported="false">
+            <!-- P1: re-plan tonight's lights out when the phone's next alarm changes (a system broadcast, no permission) -->
+            <intent-filter>
+                <action android:name="android.app.action.NEXT_ALARM_CLOCK_CHANGED" />
+            </intent-filter>
+        </receiver>
+        <!-- H15: the alarm screen, shown over the lock screen -->
+        <activity
+            android:name=".WakeActivity"
+            android:exported="false"
+            android:excludeFromRecents="true"
+            android:launchMode="singleInstance"
+            android:taskAffinity="app.small.airlive.wake"
+            android:showWhenLocked="true"
+            android:turnScreenOn="true"
+            android:theme="@android:style/Theme.Material.NoActionBar"
+            tools:targetApi="o_mr1" />
+        <!-- H22: Android binds this when the paired band comes into range or leaves (Android 12+) -->
+        <service
+            android:name=".BandPresence"
+            android:exported="true"
+            android:permission="android.permission.BIND_COMPANION_DEVICE_SERVICE"
+            tools:targetApi="s">
+            <intent-filter>
+                <action android:name="android.companion.CompanionDeviceService" />
+            </intent-filter>
+        </service>
+        <!-- I5: an NFC tag holding airlive://do/<what> (bedtime, workout, focus ...) starts it and opens Air Live -->
+        <activity
+            android:name=".TagActivity"
+            android:exported="true"
+            android:excludeFromRecents="true"
+            android:noHistory="true"
+            android:taskAffinity=""
+            android:theme="@android:style/Theme.Translucent.NoTitleBar">
+            <intent-filter>
+                <action android:name="android.nfc.action.NDEF_DISCOVERED" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <data android:scheme="airlive" android:host="do" />
+            </intent-filter>
+        </activity>
+        <!-- H12: the nightly export into the folder picked once -->
+        <service
+            android:name=".ExportJob"
+            android:exported="false"
+            android:permission="android.permission.BIND_JOB_SERVICE" />
+        <!-- 4.4 I4: the nightly backup to the app's hidden folder on the user's own Google Drive (switch on + signed in) -->
+        <service
+            android:name=".BackupJob"
+            android:exported="false"
+            android:permission="android.permission.BIND_JOB_SERVICE" />
+        <!-- 4.14 Z11: the once-a-day push of yesterday's totals to a server you run (only while that switch is on) -->
+        <service
+            android:name=".PushJob"
+            android:exported="false"
+            android:permission="android.permission.BIND_JOB_SERVICE" />
+
+        <!-- 4.14 Z9: the read-only door (query only). Disabled until Z9 is switched on (PackageManager); each group behind its
+             own permission here AND checked in code, plus the in-app allow list -->
+        <provider
+            android:name=".DoorsProvider"
+            android:authorities="app.small.airlive.doors"
+            android:enabled="false"
+            android:exported="true">
+            <path-permission
+                android:pathPrefix="/scores"
+                android:readPermission="app.small.airlive.permission.READ_SCORES" />
+            <path-permission
+                android:pathPrefix="/zones"
+                android:readPermission="app.small.airlive.permission.READ_ZONES" />
+        </provider>
+        <!-- 4.14 Z10: start and stop a recording or a session from an automation app: a see-through screen for a moment (an
+             activity, so Android 12+ lets the recording's foreground service start). Disabled until Z10 is switched on -->
+        <activity
+            android:name=".AutoActivity"
+            android:enabled="false"
+            android:exported="true"
+            android:excludeFromRecents="true"
+            android:noHistory="true"
+            android:taskAffinity=""
+            android:theme="@android:style/Theme.Translucent.NoTitleBar">
+            <intent-filter>
+                <action android:name="app.small.airlive.auto.RECORD_START" />
+                <action android:name="app.small.airlive.auto.RECORD_STOP" />
+                <action android:name="app.small.airlive.auto.SESSION_START" />
+                <action android:name="app.small.airlive.auto.SESSION_STOP" />
+                <category android:name="android.intent.category.DEFAULT" />
+            </intent-filter>
+        </activity>
+        <!-- 4.14 Z12: the buzz inbox: a broadcast to this package from an app holding BUZZ_BAND and on the allow list. Disabled
+             until Z12 is switched on (only possible once the band buzz L2 is on and has buzzed this band) -->
+        <receiver
+            android:name=".BuzzInbox"
+            android:enabled="false"
+            android:exported="true"
+            android:permission="app.small.airlive.permission.BUZZ_BAND">
+            <intent-filter>
+                <action android:name="app.small.airlive.action.BUZZ" />
+            </intent-filter>
+        </receiver>
+
         <provider
             android:name="androidx.core.content.FileProvider"
             android:authorities="app.small.airlive.files"

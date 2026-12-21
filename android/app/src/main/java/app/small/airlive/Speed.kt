@@ -90,7 +90,7 @@ class FrameMeter(private val file: File?) {
     @Synchronized
     fun load() {
         try {
-            val l = file?.takeIf { it.exists() }?.readLines() ?: return
+            val l = file?.takeIf { it.exists() }?.zLines() ?: return
             on = l.firstOrNull() == "on"
             for (row in l.drop(1)) {
                 val p = row.split('|')
@@ -104,7 +104,7 @@ class FrameMeter(private val file: File?) {
     @Synchronized
     fun save() {
         try {
-            file?.writeText((if (on) "on" else "off") + "\n" + hist.entries.joinToString("") { (p, h) -> "$p|${slow[p] ?: 0}|${h.joinToString(",")}\n" })
+            file?.zWrite((if (on) "on" else "off") + "\n" + hist.entries.joinToString("") { (p, h) -> "$p|${slow[p] ?: 0}|${h.joinToString(",")}\n" })
         } catch (_: Exception) {}
     }
 
@@ -120,6 +120,8 @@ class FrameMeter(private val file: File?) {
 object Hz {
     @Volatile var lastMove = 0L
     @Volatile var lite = false
+    /** 4.2: the display's refresh rate now (the slow-phone watch's frame budget). */
+    @Volatile var now = 60f
     private var high: Boolean? = null
 
     fun poke() { lastMove = android.os.SystemClock.uptimeMillis() }

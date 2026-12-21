@@ -118,22 +118,35 @@ class Cadence(private val windowMs: Long = 15_000) {
     }
 }
 
-/** C4: one reading of the phone's step counter (steps since the phone started; it starts again from 0 after a restart). */
-data class CounterSample(val t: Long, val count: Long) {
-    fun line() = "$t,$count"
+/**
+ * C4: one reading of the phone's step counter (steps since the phone started; it starts again from 0 after a restart).
+ * 5.1.2 A: [boot] = Android's boot count when it was read (null in older lines), so a restart shows even when the new count
+ * has passed the old one.
+ */
+data class CounterSample(val t: Long, val count: Long, val boot: Int? = null) {
+    fun line() = if (boot == null) "$t,$count" else "$t,$count,$boot"
 
     companion object {
         fun parse(line: String): CounterSample? {
             val p = line.trim().split(',')
-            return if (p.size < 2) null else try { CounterSample(p[0].toLong(), p[1].toLong()) } catch (_: NumberFormatException) { null }
+            return if (p.size < 2) null else try { CounterSample(p[0].toLong(), p[1].toLong(), p.getOrNull(2)?.toIntOrNull()) } catch (_: NumberFormatException) { null }
         }
     }
 }
 
-/** C4: phone steps after the band's newest synced steps. exact = false when the phone's readings start after that moment. */
-data class PhoneGap(val steps: Long, val since: Long, val exact: Boolean)
+/**
+ * C4: phone steps after the band's newest synced steps. exact = false when the phone's readings start after that moment;
+ * [about] = true when the readings either side of it are more than [PhoneSteps.NEAR_MS] apart, so the part after it is
+ * an even-pace share of that gap (critic C-15: shown as "about", never as an exact count).
+ */
+data class PhoneGap(val steps: Long, val since: Long, val exact: Boolean, val about: Boolean = false)
 
 object PhoneSteps {
+    /** C-15: readings either side of the sync at most this far apart count as exact. */
+    const val NEAR_MS = 15 * 60_000L
+    /** C-15: the engine re-reads the counter at least this often while it listens. */
+    const val SAMPLE_MS = 10 * 60_000L
+
     /**
      * Steps the phone counted between [since] (epoch ms: the end of the band's newest steps record) and the newest
      * sample, from the counter readings. A reading lower than the one before = the phone restarted; counting goes on
@@ -144,27 +157,29 @@ object PhoneSteps {
         if (s.isEmpty() || s.last().t <= since) return null
         var total = 0.0
         var exact = false
+        var about = false
         for (k in 1 until s.size) {
             val a = s[k - 1]
             val b = s[k]
             if (b.t <= since) continue
-            val inc = if (b.count >= a.count) (b.count - a.count).toDouble() else b.count.toDouble() // restart: counted from 0
+            val restart = PhoneCount.restarted(a, b)
+            val inc = PhoneCount.inc(a, b).toDouble() // restart: counted from 0
             if (a.t < since) {
-                exact = true
+                if (b.t - a.t <= NEAR_MS) exact = true else about = true
                 // only the part after [since], assuming an even pace between the two readings
-                total += if (b.count >= a.count && b.t > a.t) inc * (b.t - since) / (b.t - a.t) else inc
+                total += if (!restart && b.t > a.t) inc * (b.t - since) / (b.t - a.t) else inc
             } else {
                 if (a.t == since) exact = true
                 total += inc
             }
         }
         if (s.first().t >= since && s.first().t != since) exact = false
-        return PhoneGap(total.roundToInt().toLong(), since, exact)
+        return PhoneGap(total.roundToInt().toLong(), since, exact && !about, about)
     }
 
-    /** Keeps one reading a minute and the last 3 days. */
+    /** Keeps one reading a minute; 5.1.2 A: kept for good, older than 2 days thinned to one each 15 minutes (PhoneCount.thin). */
     fun prune(samples: List<CounterSample>, now: Long): List<CounterSample> =
-        samples.filter { it.t >= now - 3 * 24 * 3600_000L }.groupBy { it.t / 60_000 }.map { it.value.last() }.sortedBy { it.t }
+        PhoneCount.thin(samples.groupBy { it.t / 60_000 }.map { it.value.last() }.sortedBy { it.t }, now)
 }
 
 /** C3: what the phone thinks the wearer is doing now. */

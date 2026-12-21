@@ -39,7 +39,13 @@ object Sample32 {
         listOf(FastMark(at(d, 12, (noise(k) * 40).toInt()), true), FastMark(at(d, 19, 30 + (noise(k + 9) * 25).toInt()), false))
     }.filter { it.t < now - 60 * 60_000L } + FastMark(at(today, 12, 10), true)
 
-    private val food = (6 downTo 0).flatMap { k -> val d = today.minusDays(k.toLong()); listOf(at(d, 13) to 650 + (noise(k) * 200).toInt(), at(d, 19, 30) to 800 + (noise(k + 4) * 250).toInt()) }.filter { it.first < now }
+    // round 4 P-55: the typed days are the same food Health Connect holds for them (Sample31's 30-day food line), split
+    // lunch and dinner, so the burned-against-eaten bars and the 30-day line read one eaten
+    private val food = (6 downTo 1).flatMap { k ->
+        val d = today.minusDays(k.toLong())
+        val v = Sample31.trends[Kind.FOOD_KCAL].orEmpty().first { it.date == d }.value.toInt()
+        listOf(at(d, 13) to v * 45 / 100, at(d, 19, 30) to v - v * 45 / 100)
+    } + listOf(at(today, 13) to 650 + (noise(0) * 200).toInt(), at(today, 19, 30) to 800 + (noise(4) * 250).toInt()).filter { it.first < now }
     private val weighs = (20 downTo 0 step 3).map { k -> at(today.minusDays(k.toLong()), 7) to 71.4 - (20 - k) * 0.045 + (noise(k) - 0.5) * 0.8 }
     private val meals = listOf(at(today, 8, 40), at(today, 13, 5), at(today.minusDays(1), 13, 20), at(today.minusDays(1), 20, 10))
     private val nudged = (6 downTo 0).flatMap { k -> val d = today.minusDays(k.toLong()); listOf(Nudged(at(d, 11, 50), "still"), Nudged(at(d, 15, 40), "still")) + if (k % 3 == 0) listOf(Nudged(at(d, 15, 42), "snooze")) else emptyList() }
@@ -63,7 +69,7 @@ object Sample32 {
 
     val burn = BurnUi(
         stillNow = StillNow(false, null, 32, now + 13 * 60_000L), plan = plan, coachOn = true, alerts = AlertCfg(on = true, zone = 3),
-        meals = MealCfg(true), fastCfg = FastCfg(true), target = 68.0, runs = runs, ins = burnIns, bgBand = false, cue = Cue.ABOVE to now - 4 * 60_000L,
+        meals = MealCfg(true), fastCfg = FastCfg(true), target = 68.0, runs = runs, ins = burnIns, bgBand = false, coach = Cue.ABOVE to now - 4 * 60_000L,
     )
 
     // ------------------------------------------------------------ PLACES
@@ -87,8 +93,12 @@ object Sample32 {
         val weekday = d.dayOfWeek.value <= 5
         val pts = ArrayList<Pt>()
         val marks = ArrayList<DoingMark>()
-        pts += loop(at(d, 7, 40), 1500, home, 250.0, 1.0, { 96 + (8 * sin(it * 7)).toInt() }, k)
-        marks += DoingMark(at(d, 7, 40), Doing.WALK, 'g'); marks += DoingMark(at(d, 8, 6), Doing.STILL, 'g')
+        // round 6 P-107 (1): today's (Sunday's) morning walk is the band minutes' 10:00-11:10 (Sample31, Sample3's marks): about
+        // 4.8 km, shorter than the run, so the run stays the day's longest leg
+        val walkAt = if (k == 0) at(d, 10, 0) else at(d, 7, 40)
+        val walkSecs = if (k == 0) 4200 else 1500
+        pts += loop(walkAt, walkSecs, home, if (k == 0) 350.0 else 250.0, if (k == 0) 2.2 else 1.0, { 96 + (8 * sin(it * 7)).toInt() }, k)
+        marks += DoingMark(walkAt, Doing.WALK, 'g'); marks += DoingMark(walkAt + walkSecs * 1000L + 60_000L, Doing.STILL, 'g')
         if (weekday) {
             pts += line(at(d, 8, 20), 1800, home, work, 84)
             pts += loop(at(d, 12, 30), 900, work, 150.0, 1.0, { 92 }, k + 50)
@@ -97,10 +107,13 @@ object Sample32 {
             marks += DoingMark(at(d, 12, 30), Doing.WALK, 'g'); marks += DoingMark(at(d, 12, 46), Doing.STILL, 'g')
             marks += DoingMark(at(d, 18, 0), Doing.VEHICLE, 'g'); marks += DoingMark(at(d, 18, 36), Doing.STILL, 'g')
         }
-        if (k % 2 == 0) {
-            val secs = 1800 - k * 12
-            pts += loop(at(d, 18, 50), secs, home, 600.0, 1.5, { f -> (128 + 40 * f + 6 * sin(f * 20)).toInt() }, k + 90)
-            marks += DoingMark(at(d, 18, 50), Doing.RUN, 'g'); marks += DoingMark(at(d, 18, 51) + secs * 1000L, Doing.STILL, 'g')
+        // round 5 P-89: one story per day. Today the run is the band's and the recording's (18:00 to 18:40, then the walk
+        // home); before, the trail's own run falls on a day the band logged no workout, and the band's minutes carry it
+        val secs = if (k == 0) 2400 else Sample31.trailRunSecs(d)
+        if (secs != null) {
+            val t0 = if (k == 0) at(d, 18, 0) else at(d, 18, 50)
+            pts += loop(t0, secs, home, 600.0, 1.5, { f -> (128 + 40 * f + 6 * sin(f * 20)).toInt() }, k + 90)
+            marks += DoingMark(t0, Doing.RUN, 'g'); marks += DoingMark(t0 + 60_000L + secs * 1000L, Doing.STILL, 'g')
         }
         return pts.filter { it.t < now } to marks.filter { it.t < now }
     }
@@ -128,7 +141,9 @@ object Sample32 {
 
     val trail: TrailUi = run {
         val places = PlaceMath.places(stays, named, zone, ::hrAt, ::stepsAt).mapIndexed { i, p -> if (i == 0) p.copy(calmMin = 7.5) else p }
-        val autos = trailDays.flatMap { d -> AutoWorkout.of(d).map { l -> val p = d.legPts(l); AutoRun(d.date, l.start, l.end, l.mode, l.metres, p.mapNotNull { it.bpm }.average().toInt(), if (l.mode == Doing.BIKE) null else Height.flatPace(p)) } }.sortedByDescending { it.start }
+        // round 6 P-81 / P-107 (2): the list goes through the app's own filter (AutoWorkout.shown): today's run is the band's
+        // workout and the recording, so it is not listed again
+        val autos = AutoWorkout.shown(trailDays, Sample3.ui.sessions, null, Sample.history.workouts)
         val foot = trailDays.flatMap { d -> d.legs.filter { it.mode != Doing.VEHICLE }.flatMap { d.legPts(it) } }
         val fog = Grid.fog(foot, home.first, home.second)
         val runLeg = sel.legs.maxBy { if (it.mode == Doing.VEHICLE) 0.0 else it.metres }

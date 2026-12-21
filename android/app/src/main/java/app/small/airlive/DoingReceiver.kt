@@ -25,6 +25,7 @@ import java.io.File
  */
 class DoingReceiver : BroadcastReceiver() {
     override fun onReceive(c: Context, i: Intent) {
+        Pwr.ran(c, PwrPart.RCV_DOING, 0)
         if (!ActivityTransitionResult.hasResult(i)) return
         val r = ActivityTransitionResult.extractResult(i) ?: return
         val now = System.currentTimeMillis()
@@ -34,8 +35,13 @@ class DoingReceiver : BroadcastReceiver() {
             DoingMark(now - (el - e.elapsedRealTimeNanos) / 1_000_000, w, 'g')
         }
         if (marks.isEmpty()) return
+        // 5.1.2 C: the recording health log notes each change Play services sent (no place)
+        RecLogFile.add(c.applicationContext ?: c, RecEv.DOING, marks.sortedBy { it.t }.joinToString(";") { it.what.name })
         Doings.append(c, marks)
         Engine.peek()?.onDoing(marks)
+        // 4.15.2: a walk, run or ride starts a recording by itself (with the day trail on or off). Round 5 C-103: first,
+        // so the day trail below sees the recording and lets its GPS draw the trail (one walk, one GPS service)
+        try { AutoRec.onMarks(c.applicationContext, marks) } catch (_: Exception) {} // round 6 C-148: a throw never skips the trail
         // 3.2: L1 moves the still alert's time; D26 starts or stops the day's trail
         Nudges.onDoing(c.applicationContext, marks)
         Trails.onDoing(c.applicationContext, marks)
@@ -58,7 +64,7 @@ object Doings {
 
     @Synchronized
     fun append(c: Context, marks: List<DoingMark>) {
-        try { file(c).appendText(marks.joinToString("") { it.line() + "\n" }) } catch (_: Exception) {}
+        try { file(c).zAppend(marks.joinToString("") { it.line() + "\n" }) } catch (_: Exception) {}
     }
 
     /** The last 3 days of changes (older lines are dropped from the file). */
@@ -67,9 +73,9 @@ object Doings {
         val f = file(c)
         if (!f.exists()) return emptyList()
         val keep = System.currentTimeMillis() - 3 * 24 * 3600_000L
-        val all = try { f.readLines().mapNotNull(DoingMark::parse) } catch (_: Exception) { emptyList() }
+        val all = try { f.zLines().mapNotNull(DoingMark::parse) } catch (_: Exception) { emptyList() }
         val out = all.filter { it.t >= keep }.sortedBy { it.t }
-        if (out.size < all.size) try { f.writeText(out.joinToString("") { it.line() + "\n" }) } catch (_: Exception) {}
+        if (out.size < all.size) try { f.zWrite(out.joinToString("") { it.line() + "\n" }) } catch (_: Exception) {}
         return out
     }
 

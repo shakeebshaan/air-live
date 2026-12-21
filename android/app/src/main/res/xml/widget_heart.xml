@@ -1,0 +1,14 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- 4.3 H2: live heart rate, 2 x 1 (fork SURFACES owns this file). Redrawn by the app while it has the band linked. -->
+<appwidget-provider xmlns:android="http://schemas.android.com/apk/res/android"
+    android:description="@string/widget_heart_desc"
+    android:initialLayout="@layout/widget_heart"
+    android:minWidth="180dp"
+    android:minHeight="72dp"
+    android:minResizeWidth="140dp"
+    android:minResizeHeight="64dp"
+    android:resizeMode="horizontal|vertical"
+    android:targetCellWidth="3"
+    android:targetCellHeight="1"
+    android:updatePeriodMillis="1800000"
+    android:widgetCategory="home_screen" />

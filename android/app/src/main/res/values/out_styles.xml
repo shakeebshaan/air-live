@@ -1,0 +1,13 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- 4.3 H2: one line beside the Today widget's rings (fork SURFACES owns this file) -->
+<resources>
+    <style name="OutWidgetLine">
+        <item name="android:layout_width">wrap_content</item>
+        <item name="android:layout_height">wrap_content</item>
+        <item name="android:ellipsize">end</item>
+        <item name="android:fontFamily">@font/inter_regular</item>
+        <item name="android:maxLines">1</item>
+        <item name="android:textColor">@color/out_text</item>
+        <item name="android:textSize">14sp</item>
+    </style>
+</resources>

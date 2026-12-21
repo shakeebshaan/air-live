@@ -1,5 +1,6 @@
 package app.small.airlive
 
+import androidx.compose.animation.ExperimentalSharedTransitionApi
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.animateIntAsState
 import androidx.compose.animation.core.tween
@@ -50,6 +51,7 @@ import androidx.compose.material.icons.rounded.Mic
 import androidx.compose.material.icons.rounded.MonitorHeart
 import androidx.compose.material.icons.rounded.Notifications
 import androidx.compose.material.icons.rounded.Report
+import androidx.compose.material.icons.rounded.AutoAwesome
 import androidx.compose.material.icons.rounded.Settings
 import androidx.compose.material.icons.rounded.Sms
 import androidx.compose.material.icons.rounded.Today
@@ -68,7 +70,14 @@ import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.ui.unit.isSpecified
+import androidx.compose.ui.draw.clipToBounds
+import androidx.compose.runtime.setValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.animation.core.Animatable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.remember
@@ -99,7 +108,10 @@ import kotlin.math.pow
 // ---------------------------------------------------------------- what every screen can reach
 
 /** "How it is worked out" (DESIGN.md 4.12): What it is, How (words, then today's numbers), From, Good to know. */
-data class InfoText(val what: String, val how: String, val from: String, val good: String? = null, val title: String = "How it is worked out")
+data class InfoText(val what: String, val how: String, val from: String, val good: String? = null, val title: String = "How it is worked out", val key: String? = null)
+
+/** 4.6: the screen or section an (i) sheet belongs to, so the trust lines (ClearExplain.kt) know which number it is. */
+fun InfoText.keyed(k: String): InfoText = if (key != null) this else copy(key = k)
 
 /**
  * Moving around the app (ClearApp provides it). [open] takes an IA.md screen id ("readiness", "places"...), a number's
@@ -154,17 +166,96 @@ fun needs(id: String, s: UiState): Perm? = PermNeeds.missing(id, s.setup.snap)
 
 // ---------------------------------------------------------------- text
 
+/**
+ * 6.0 C-97: every string a page draws, in order, while a test provides a list (the page-level agreement test reads what
+ * each page really shows). Null in the app: nothing is kept.
+ */
+val LocalShown = androidx.compose.runtime.staticCompositionLocalOf<MutableList<String>?> { null }
+
 @Composable
 fun T(text: String, style: TextStyle, modifier: Modifier = Modifier, color: Color = air.text, maxLines: Int = Int.MAX_VALUE, align: TextAlign? = null) {
-    Text(text, modifier, color = color, style = style, maxLines = maxLines, overflow = if (maxLines == Int.MAX_VALUE) TextOverflow.Clip else TextOverflow.Ellipsis, textAlign = align)
+    // 4.13 V11: every word the kit draws passes here: Hindi, Telugu or Urdu by the exact English text (a miss stays English)
+    val w = LocalWords.current
+    val said = if (w == null) text else w[text]
+    // 5.0 REDLINE: labels and titles in capitals (units and body text stay as written)
+    val shown = if (Caps.on(style)) Caps.up(said) else said
+    LocalShown.current?.add(shown)
+    // C-8: in the number styles (tnum) a hyphen between two word characters is drawn as the non-breaking hyphen, which
+    // tnum leaves narrow
+    Text(if (style.fontFeatureSettings?.contains("tnum") == true) Hyphen.narrow(shown) else shown, modifier, color = color, style = style, maxLines = maxLines, overflow = if (maxLines == Int.MAX_VALUE) TextOverflow.Clip else TextOverflow.Ellipsis, textAlign = align)
+}
+
+/**
+ * C-12 / C-13 (critic round 1): true while the app is on screen (the activity at least STARTED). Beepers and sensor
+ * listeners key on it, so Home or the screen going off stops them even though the activity is not destroyed.
+ */
+@Composable
+fun rememberStarted(): Boolean {
+    val owner = androidx.lifecycle.compose.LocalLifecycleOwner.current
+    fun now() = owner.lifecycle.currentState.isAtLeast(androidx.lifecycle.Lifecycle.State.STARTED)
+    val on = remember(owner) { mutableStateOf(now()) }
+    DisposableEffect(owner) {
+        val o = androidx.lifecycle.LifecycleEventObserver { _, _ -> on.value = now() }
+        owner.lifecycle.addObserver(o)
+        onDispose { owner.lifecycle.removeObserver(o) }
+    }
+    return on.value
+}
+
+/** C-8: Inter's tabular hyphen is wide; U+2011 (non-breaking hyphen) is not changed by tnum. */
+object Hyphen {
+    fun narrow(s: String): String {
+        if (s.indexOf('-') < 0) return s
+        val b = StringBuilder(s)
+        for (i in 1 until b.length - 1) if (b[i] == '-' && b[i - 1].isLetterOrDigit() && b[i + 1].isLetterOrDigit()) b.setCharAt(i, '\u2011')
+        return b.toString()
+    }
 }
 
 /** A whole number that counts from its old value to the new one in 300 ms (instant with animations off). */
 @Composable
 fun CountText(value: Int, style: TextStyle, modifier: Modifier = Modifier, color: Color = air.text, fmt: (Int) -> String = { Fmt.count(it) }) {
     val still = LocalStill.current
+    // 4.2 G14: Rolling numbers on: each changed digit rolls like an odometer instead of counting
+    if (LocalLook.current.rolling && !still) { RollText(fmt(value), value, style, modifier, color); return }
     val v by animateIntAsState(value, if (still) tween(0) else tween(Motion.COUNT, easing = Motion.standard), label = "count")
     T(fmt(v), style, modifier, color)
+}
+
+/**
+ * G14: a number whose changed characters roll: the old digit slides out and the new one in (up for a rise, down for a
+ * fall) over 300 ms (CLEAR's count token); unchanged characters stay still. Tabular figures keep every digit the same width. Read in the
+ * draw phase only (graphicsLayer), so the roll never recomposes.
+ */
+@Composable
+fun RollText(text: String, value: Int, style: TextStyle, modifier: Modifier = Modifier, color: Color = air.text) {
+    var shown by remember { mutableStateOf(text) }
+    var from by remember { mutableStateOf(text) }
+    var last by remember { mutableIntStateOf(value) }
+    var up by remember { mutableStateOf(true) }
+    val p = remember { Animatable(1f) }
+    LaunchedEffect(text) {
+        if (text == shown) return@LaunchedEffect
+        from = shown; up = value >= last; shown = text; last = value
+        p.snapTo(0f)
+        p.animateTo(1f, tween(Motion.COUNT, easing = Motion.standard))
+    }
+    val lh = with(LocalDensity.current) { (if (style.lineHeight.isSpecified) style.lineHeight else style.fontSize * 1.2f).toPx() }
+    val n = maxOf(from.length, shown.length)
+    val a = from.padStart(n)
+    val b = shown.padStart(n)
+    val dir = if (up) 1f else -1f
+    Row(modifier.clearAndSetSemantics { contentDescription = text }) {
+        for (i in 0 until n) {
+            val ca = a[i]; val cb = b[i]
+            if (ca == cb) { if (cb != ' ') T(cb.toString(), style, color = color); continue }
+            Box(Modifier.clipToBounds()) {
+                T(if (cb == ' ') ca.toString() else cb.toString(), style, Modifier.graphicsLayer { alpha = 0f }, color)
+                if (ca != ' ') T(ca.toString(), style, Modifier.graphicsLayer { translationY = -dir * p.value * lh; alpha = 1f - p.value }, color)
+                if (cb != ' ') T(cb.toString(), style, Modifier.graphicsLayer { translationY = dir * (1f - p.value) * lh }, color)
+            }
+        }
+    }
 }
 
 /** A big number and its unit, baseline-aligned (the unit in text2). */
@@ -182,11 +273,14 @@ fun ValueUnit(value: String, unit: String, style: TextStyle = AirType.numL, modi
 // ---------------------------------------------------------------- bars (DESIGN.md 4.1 - 4.3)
 
 @Composable
-fun TabTopBar(title: String, s: UiState, scrolled: Boolean = false) {
+fun TabTopBar(title: String, s: UiState, scrolled: Boolean = false, show: Boolean = false) {
     val nav = LocalNav.current
-    Column(Modifier.fillMaxWidth().background(air.surface)) {
+    // 5.2 G15: under Sky colours the bar takes the sky's tint (cards and text keep their colours)
+    Column(Modifier.fillMaxWidth().background(LocalSkyTone.current?.bar ?: air.surface)) {
         Row(Modifier.fillMaxWidth().heightIn(min = 64.dp).padding(start = Space.side, end = 4.dp), verticalAlignment = Alignment.CenterVertically) {
             T(title, AirType.titleL, Modifier.weight(1f).semantics { heading() })
+            // 5.2: the Show space one tap from Today (review decision, 13 Dec)
+            if (show) IconTarget(Icons.Rounded.AutoAwesome, "Show") { nav.open("show") }
             BandChip(s) { nav.band() }
             IconTarget(Icons.Rounded.Settings, "Settings") { nav.open("settings") }
         }
@@ -197,11 +291,11 @@ fun TabTopBar(title: String, s: UiState, scrolled: Boolean = false) {
 @Composable
 fun DetailTopBar(title: String, info: InfoText? = null, scrolled: Boolean = false) {
     val nav = LocalNav.current
-    Column(Modifier.fillMaxWidth().background(air.surface)) {
+    Column(Modifier.fillMaxWidth().background(LocalSkyTone.current?.bar ?: air.surface)) {
         Row(Modifier.fillMaxWidth().heightIn(min = 64.dp).padding(horizontal = 4.dp), verticalAlignment = Alignment.CenterVertically) {
             IconTarget(Icons.AutoMirrored.Rounded.ArrowBack, "Back") { nav.back() }
             T(title, AirType.titleL, Modifier.weight(1f).padding(start = 4.dp).semantics { heading() })
-            if (info != null) IconTarget(Icons.Rounded.Info, "How it is worked out") { nav.info(info) }
+            if (info != null) IconTarget(Icons.Rounded.Info, "How it is worked out") { nav.info(info.keyed(title)) }
         }
         if (scrolled) Box(Modifier.fillMaxWidth().height(1.dp).background(air.divider))
     }
@@ -252,8 +346,11 @@ fun CappedScale(cap: Float, content: @Composable () -> Unit) {
 /** DESIGN.md 4.3: "Air · 71 %", searching, off, low battery. Tap: the Band sheet. */
 @Composable
 fun BandChip(s: UiState, onClick: () -> Unit) {
-    val low = s.connected && (s.batteryPct ?: 100) < 15
-    val text = when {
+    // 4.5 W8: a stale sync, low battery or band-off notice takes the chip's words; 4.6 Y4: out of range, off the wrist or sharing off
+    val now = LocalClock.current.millis()
+    val note = linkCauseNote(s, now) ?: bandChipNote(s, now)
+    val low = s.connected && (s.batteryPct ?: 100) < 15 || note?.second == true
+    val text = note?.first ?: when {
         s.connected -> "Air · " + (s.batteryPct?.let { Fmt.pct(it) } ?: "on")
         s.scanning -> "Air · searching"
         else -> "Air · off"
@@ -270,7 +367,8 @@ fun BandChip(s: UiState, onClick: () -> Unit) {
             if (s.scanning && !s.connected) {
                 Spacer(Modifier.width(6.dp))
                 CircularProgressIndicator(Modifier.size(16.dp), color = air.text2, strokeWidth = 2.dp)
-            } else if (s.connected && s.bpm != null) {
+            } else if (heartLive(s)) {
+                // C-51 (6.0 row 1): the live dot only for a fresh beat on the skin, as every live reader
                 Spacer(Modifier.width(6.dp))
                 Box(Modifier.size(8.dp).background(air.live, CircleShape))
             }
@@ -292,7 +390,8 @@ fun Headline(text: String, sub: String? = null) {
 /** A section label between groups of cards on a tab. */
 @Composable
 fun SectionLabel(text: String) {
-    T(text, AirType.titleS, Modifier.padding(top = 24.dp - Space.cardGap, bottom = 8.dp - Space.cardGap).semantics { heading() }, air.text2)
+    // the tab column already adds the card gap; a padding under 0 throws, so the bottom one is clamped (4.7)
+    T(text, AirType.titleS, Modifier.padding(top = (24.dp - Space.cardGap).coerceAtLeast(0.dp), bottom = (8.dp - Space.cardGap).coerceAtLeast(0.dp)).semantics { heading() }, air.text2)
 }
 
 /** A section of a detail screen: its title, 12 dp, its content; sections sit 32 dp apart (the column adds the gap). */
@@ -302,7 +401,7 @@ fun Section(title: String, info: InfoText? = null, content: @Composable ColumnSc
     Column(Modifier.fillMaxWidth()) {
         Row(verticalAlignment = Alignment.CenterVertically) {
             T(title, AirType.titleM, Modifier.weight(1f).semantics { heading() })
-            if (info != null) IconTarget(Icons.Rounded.Info, "How it is worked out") { nav.info(info) }
+            if (info != null) IconTarget(Icons.Rounded.Info, "How it is worked out") { nav.info(info.keyed(title)) }
         }
         Spacer(Modifier.height(12.dp))
         content()
@@ -389,23 +488,31 @@ fun SummaryCard(
     source: String? = null,
     action: CardAction? = null,
     state: CardState = CardState.Normal,
+    grow: String? = null,
+    basis: Basis? = null,
     onClick: (() -> Unit)? = null,
 ) {
     val a = LocalActs.current
+    // 4.6 W6: a number too thin to stand on hides itself and says why; 5.2 B7: the shared limits on every worked-out card
+    // ([basis] = a count only the card's own code holds, else Marks.OF's)
+    val b = cardBasis(title, basis)
+    val cs = thinGuard(title, state, b)
     val big = LocalDensity.current.fontScale > 1.5f
     val desc = buildString {
         append(title); append(". ")
-        when (state) {
+        when (cs) {
             CardState.Loading -> append("Loading…")
             CardState.NoReading -> append("No reading, band not connected.")
-            is CardState.Empty -> append(state.text)
-            is CardState.Needs -> append(PermNeeds.line(state.perm))
-            is CardState.Error -> append(state.text)
-            is CardState.Off -> append(state.text)
+            is CardState.Empty -> append(cs.text)
+            is CardState.Needs -> append(PermNeeds.line(cs.perm))
+            is CardState.Error -> append(cs.text)
+            is CardState.Off -> append(cs.text)
             CardState.Normal -> {
                 value?.let { append(it); if (unit.isNotEmpty()) append(" $unit"); append(". ") }
                 status?.let { append(it.second); append(". ") }
                 line?.let { append(it) }
+                cardTagWord(title)?.let { append(if (line != null) ". $it." else "$it.") }
+                Marks.talk(b)?.let { append(" $it.") }
             }
         }
     }
@@ -420,13 +527,13 @@ fun SummaryCard(
                 Icon(icon, null, Modifier.size(24.dp), tint = air.text2)
                 Spacer(Modifier.width(8.dp))
                 T(title, AirType.titleS, Modifier.weight(1f))
-                if (state == CardState.Normal && status != null && !big) { Spacer(Modifier.width(8.dp)); StatusPill(status.first, status.second) }
+                if (cs == CardState.Normal && status != null && !big) { Spacer(Modifier.width(8.dp)); StatusPill(status.first, status.second) }
                 if (onClick != null) Icon(Icons.Rounded.ChevronRight, null, Modifier.size(24.dp), tint = air.text2)
             }
             // large text: the pill gets its own line under the title, so the title never breaks mid-word
-            if (big && state == CardState.Normal && status != null) { Spacer(Modifier.height(8.dp)); StatusPill(status.first, status.second) }
+            if (big && cs == CardState.Normal && status != null) { Spacer(Modifier.height(8.dp)); StatusPill(status.first, status.second) }
             Spacer(Modifier.height(8.dp))
-            when (state) {
+            when (cs) {
                 CardState.Loading -> {
                     Skeleton(120.dp, 36.dp); Spacer(Modifier.height(8.dp)); Skeleton(200.dp, 16.dp)
                 }
@@ -440,29 +547,32 @@ fun SummaryCard(
                 }
                 is CardState.Empty -> {
                     T("–", AirType.numL, color = air.text2)
-                    T(state.text, AirType.body, color = air.text2)
+                    T(cs.text, AirType.body, color = air.text2)
                 }
                 is CardState.Needs -> Row(verticalAlignment = Alignment.CenterVertically) {
-                    Icon(permIcon(state.perm), null, Modifier.size(24.dp), tint = air.text2)
+                    Icon(permIcon(cs.perm), null, Modifier.size(24.dp), tint = air.text2)
                     Spacer(Modifier.width(8.dp))
-                    T(PermNeeds.line(state.perm) + " to " + state.perm.line.replaceFirstChar { it.lowercase() }, AirType.body, color = air.text2)
+                    T(PermNeeds.line(cs.perm) + " to " + cs.perm.line.replaceFirstChar { it.lowercase() }, AirType.body, color = air.text2)
                 }
-                is CardState.Error -> T(state.text, AirType.body, color = air.text2)
-                is CardState.Off -> T(state.text, AirType.body, color = air.text2)
+                is CardState.Error -> T(cs.text, AirType.body, color = air.text2)
+                is CardState.Off -> T(cs.text, AirType.body, color = air.text2)
                 CardState.Normal -> {
                     if (value != null) Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.Bottom) {
                         ValueUnit(value, unit, modifier = Modifier.weight(1f))
                         if (spark != null && !big && spark.count { it != null } >= 2) Sparkline(spark, Modifier.size(96.dp, 40.dp))
                     }
-                    if (line != null) { Spacer(Modifier.height(4.dp)); ToneLine(line, lineTone) }
-                    if (progress != null) { Spacer(Modifier.height(12.dp)); ProgressBar(progress, progressDone) }
+                    // 4.6 W11: the card's plain line opens the readings and the sum behind it
+                    if (line != null) { Spacer(Modifier.height(4.dp)); CardLine(title, line, lineTone) }
+                    if (progress != null) { Spacer(Modifier.height(12.dp)); ProgressBar(progress, progressDone, grow) }
                     if (source != null) { Spacer(Modifier.height(8.dp)); Note(source) }
                 }
             }
+            // 4.6 W10: Band live, Band synced, Phone or Worked out on every card; 5.2 B7 (W6): Solid or Thin beside it
+            if (cs == CardState.Normal) CardTag(title, b)
         }
-        when (state) {
+        when (cs) {
             CardState.NoReading -> { Spacer(Modifier.height(12.dp)); TonalButton("Connect", Icons.Rounded.Bluetooth) { a.scan() } }
-            is CardState.Needs -> { Spacer(Modifier.height(12.dp)); TonalButton("Turn on") { a.setup(SetupCmd.TurnOn(state.perm)) } }
+            is CardState.Needs -> { Spacer(Modifier.height(12.dp)); TonalButton("Turn on") { a.setup(SetupCmd.TurnOn(cs.perm)) } }
             is CardState.Error -> TextButton("Try again") { a.refreshHistory() }
             is CardState.Off -> action?.let { TextButton(it.label, onClick = it.onClick) }
             CardState.Normal -> action?.let { Spacer(Modifier.height(12.dp)); if (it.filled) FilledButton(it.label, onClick = it.onClick) else TonalButton(it.label, onClick = it.onClick) }
@@ -474,10 +584,19 @@ fun SummaryCard(
 @Composable
 fun Skeleton(w: Dp, h: Dp) = Box(Modifier.size(w, h).clip(Radius.sm).background(air.surface2))
 
-/** 8 high, radius full; reached = good colour with a tick. */
+/**
+ * 8 high, radius full; reached = good colour with a tick. [grow] (G24, critic round 1): a key the same bar has on the page
+ * it opens, so it grows from the card into that page's header and shrinks home on back, over Motion.SCREEN; Remove
+ * animations or a render of one screen = a plain bar.
+ */
+@OptIn(ExperimentalSharedTransitionApi::class)
 @Composable
-fun ProgressBar(fraction: Float, done: Boolean = false) {
-    Row(verticalAlignment = Alignment.CenterVertically) {
+fun ProgressBar(fraction: Float, done: Boolean = false, grow: String? = null) {
+    val sp = LocalSharedPage.current
+    val m = if (grow == null || sp == null || LocalStill.current) Modifier else with(sp.layout) {
+        Modifier.sharedElement(rememberSharedContentState(grow), sp.page, boundsTransform = { _, _ -> tween(Motion.SCREEN, easing = Motion.standard) })
+    }
+    Row(m, verticalAlignment = Alignment.CenterVertically) {
         Box(Modifier.weight(1f).height(8.dp).clip(Radius.full).background(air.surface2)) {
             Box(Modifier.fillMaxWidth(fraction.coerceIn(0f, 1f)).height(8.dp).clip(Radius.full).background(if (done) air.good else air.accent))
         }
@@ -671,7 +790,7 @@ fun PermRow(p: Perm, snap: PermSnapshot, onTurnOn: () -> Unit) {
             PermStatus.ON, PermStatus.NOT_NEEDED -> StatusPill(Tone.GOOD, "On")
             PermStatus.OFF, PermStatus.PARTLY -> if (p.grant == Grant.DIALOG || p.grant == Grant.HEALTH_SHEET) TextButton("Turn on", onClick = onTurnOn)
                 else Box(Modifier.clickable(role = Role.Button, onClick = onTurnOn)) { StatusPill(Tone.WATCH, "Needs a step") }
-            PermStatus.BLOCKED, PermStatus.NO_APP -> Box(Modifier.clickable(role = Role.Button, onClick = onTurnOn)) { StatusPill(Tone.WATCH, "Needs a step") }
+            PermStatus.BLOCKED, PermStatus.NO_APP -> Box(Modifier.clickable(role = Role.Button, onClick = onTurnOn)) { StatusPill(Tone.WATCH, if (p.grant == Grant.HEALTH_SHEET && Guides.hcTooOld(snap)) "Needs Android 9" else "Needs a step") }
         }
     }
 }
@@ -717,6 +836,8 @@ fun InfoSheetContent(info: InfoText, onClose: () -> Unit) {
             T(h, AirType.titleS); Spacer(Modifier.height(4.dp)); T(b, AirType.body); Spacer(Modifier.height(16.dp))
         }
         info.good?.let { T("Good to know", AirType.titleS); Spacer(Modifier.height(4.dp)); T(it, AirType.body); Spacer(Modifier.height(16.dp)) }
+        // 4.6 W6 what it stands on, W9 method version, W11 step by step, W12 what it is not and its known weakness
+        InfoTrust(info)
         FilledButton("Close", modifier = Modifier.fillMaxWidth(), onClick = onClose)
     }
 }
@@ -759,9 +880,12 @@ fun PulseHeart(live: Boolean, beats: BeatFeed?, size: Dp = 32.dp) {
 /** A fixed moment on the beat feed's clock (the demo clip's frames); null = the real clock. */
 val LocalPulseAt = staticCompositionLocalOf<Float?> { null }
 
+/** C-23: pulseScale's buffer (one per thread; it runs every frame, so no new array each call). */
+private val PULSE_AGES: ThreadLocal<FloatArray> = ThreadLocal.withInitial { FloatArray(1) }
+
 /** One pulse per beat: 1 -> 1.15 over the first 30 % (decelerate), back over the rest; a pulse lasts min(0.4 RR, 300 ms). */
 fun pulseScale(beats: BeatFeed, t: Float): Float {
-    val ages = FloatArray(1)
+    val ages = PULSE_AGES.get()!!
     if (beats.ages(t, ages) < 1) return 1f
     val age = ages[0]
     val rr = beats.rr(t).takeIf { it > 0f } ?: 1f
@@ -780,10 +904,23 @@ fun ZoneChip(zone: Int, word: String) {
     }
 }
 
-val ZONE_WORDS = listOf("Below zones", "Warm-up", "Easy", "Aerobic", "Threshold", "Max")
+// round 4 P-67: zone 5 is "Peak", never "Max" (the maximum heart rate is its own number)
+val ZONE_WORDS = listOf("Below zones", "Warm-up", "Easy", "Aerobic", "Threshold", "Peak")
+
+/** Round 4 P-67: a zone's one name on every page, its number and its word: "Zone 3 · Aerobic" (0: "Below zones"). */
+fun zoneName(z: Int): String = if (z in 1..5) "Zone $z · ${ZONE_WORDS[z]}" else ZONE_WORDS[0]
+
+/** Round 4 P-67: where a zone starts, written the same on every page: "Zone 3 · Aerobic from 147". */
+fun zoneFrom(z: Int, bpm: Int): String = "${zoneName(z)} from $bpm"
+
+/** Round 4 P-67: where active minutes start (40 % of the heart rate reserve), said where zones are shown: "active from 109 bpm". */
+fun activeFromWords(z: Zones): String = ActiveRule.from(z, ActiveRule.MODERATE).let { a ->
+    "Active minutes count from $a bpm" + if (a < z.bounds[0]) ", under zone 1 too" else ""
+}
 
 /** The bpm of zone [z] (1-5): from its lower bound to just under the next (zone 5 up to the maximum). */
-fun Zones.rangeOf(z: Int): IntRange = bounds[z - 1]..(if (z < 5) bounds[z] - 1 else max)
+// 6.0 row 3 (C-58): a threshold above the maximum never gives zone 5 as "185–180 bpm"
+fun Zones.rangeOf(z: Int): IntRange = bounds[z - 1]..(if (z < 5) bounds[z] - 1 else max.coerceAtLeast(bounds[4]))
 
 /** "112–130" for each zone (index 0 unused), for ZoneBars. */
 fun Zones.words(): List<String> = listOf("") + (1..5).map { Fmt.range(rangeOf(it).first, rangeOf(it).last) + " bpm" }

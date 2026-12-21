@@ -37,8 +37,10 @@ class MotionTest {
         assertNull(PhoneSteps.since(s, 120_000)) // nothing after the sync yet
         val day = 24 * 3600_000L
         val pruned = PhoneSteps.prune(listOf(CounterSample(0, 1), CounterSample(4 * day, 9), CounterSample(4 * day + 1000, 10), CounterSample(4 * day + 61_000, 12)), 4 * day + 70_000)
-        assertEquals(listOf(CounterSample(4 * day + 1000, 10), CounterSample(4 * day + 61_000, 12)), pruned)
+        // 5.1.2 A: kept for good (one a minute; older than 2 days, one each 15 minutes)
+        assertEquals(listOf(CounterSample(0, 1), CounterSample(4 * day + 1000, 10), CounterSample(4 * day + 61_000, 12)), pruned)
         assertEquals(CounterSample(5, 7), CounterSample.parse(CounterSample(5, 7).line()))
+        assertEquals(CounterSample(5, 7, 12), CounterSample.parse(CounterSample(5, 7, 12).line()))
     }
 
     @Test fun guessesWhatTheWearerIsDoingWithoutPlayServices() {
@@ -95,7 +97,7 @@ class MotionTest {
         assertEquals(both, RecordPlan.types(34, btConnect = true, location = true))
         assertEquals(RecordPlan.LOCATION, RecordPlan.types(34, btConnect = false, location = true))
         assertEquals(RecordPlan.CONNECTED_DEVICE, RecordPlan.types(35, btConnect = true, location = false))
-        assertNull(RecordPlan.types(34, btConnect = false, location = false)) // Android 14 would refuse: record on screen only
+        assertEquals(RecordPlan.CONNECTED_DEVICE, RecordPlan.types(34, btConnect = false, location = false)) // critic C-1: never none (NFC satisfies connectedDevice on 14+)
         assertEquals(RecordPlan.CONNECTED_DEVICE, RecordPlan.types(33, btConnect = false, location = false))
         assertEquals(both, RecordPlan.types(30, btConnect = false, location = true)) // before 12 there is no Nearby permission
         assertEquals(16, RecordPlan.CONNECTED_DEVICE)

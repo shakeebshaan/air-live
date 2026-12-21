@@ -1,0 +1,1193 @@
+# V11 (critic round 1, P-7): screen words still English in Hindi, Telugu and Urdu when the ratchet came in.
+# One word literal a line (\n = a line break). LangTest.everyScreenWordIsInAllThreeTablesOrListed: this list may only shrink.
+ (tagged)
+ Health Connect's weight read is off.
+ Heart rate is not allowed for Air Live.
+ Rang again once this morning.
+ Shaded: later than now.
+ The line is the straight-line fit.
+ The marked rep's bar has a dot over it.
+ · add one
+ · lowest
+ · not available: pick it again
+ · outlined: now
+ · over 6 months ago
+ · read as your band
+ · too few days to count
+, past the limit
+, today
+1 hour a day reaches the new clock sooner; 30 minutes is gentler.
+1 number
+1 spike today the phone could not explain
+1 very easy
+10 hardest
+10 min ago → now
+15 min earlier
+15 min later
+8 weeks from walking to 30 minutes of running, three sessions a week. Your heart in the walks decides when you move up.
+; none dropped.
+A 5-second count gets you ready. With the band linked, its peak heart rate is kept with the result; without it, no peak.
+A Home Assistant webhook address works as it is. Air Live sends one POST of JSON and follows no redirect.
+A Polar Verity Sense's raw motion (x, y, z) comes over Polar's own measurement service, not the standard heart rate service, so Air Live does not read it.
+A cause is said only once the band's next sync covers the stop: its own record shows whether it was worn.
+A check = floor met, a dash = missed, empty = no data from the band.
+A common beginner progression, written out: the running rises from 8 to 30 minutes, three sessions a week.
+A day has a value only when every number in the formula has one that day; a division by zero gives no value. Your usual leaves tagged days out.
+A day this phone has keeps its own
+A dot under this day on every chart
+A download is running; stop it first.
+A formula over your numbers, with its own history
+A headache row shows once you log one (above).
+A heart-rate spike was caught in the last hour.
+A link, not a cause: a short night and a long fast often come together. A craving that cannot be told for a condition (no band night, nothing eaten in the 24 h before, the band off) is left out of that line.
+A link, not a cause: drop days differ in other ways too.
+A link, not a cause: the hour comes with sleep, food and the day around it.
+A name, like Cold shower
+A new PIN signs out every screen that used the old one.
+A new server asks for your Send this on the preview again before the daily send goes on.
+A nudge when you fall behind: Settings > Alerts and reminders > Catch-up nudge.
+A phone with no screen lock cannot use the app lock; if the screen lock is removed later, the app lock pauses itself and says so, so nobody is locked out.
+A plain log of what you take: Air Live gives no advice on doses or medicines. It stays on this phone, never in the quick log and never in an AI request.
+A recording started this way records your route only if Location is allowed all the time; otherwise Android may keep it to the band's heart rate until you open the app.
+A row a day, masked by the AI insights' rules, made on this phone
+A row a day, masked like the AI insights' requests
+A row a day, masked like these requests, to paste where you choose
+A row a line: scroll sideways for every column.
+A short note on a day shows as a dot on every chart. Add one from Tools > Quick log or a day's history.
+A short note on the day shows as a dot under it on every chart. Kept on this phone, never sent to the AI insights.
+A spread of the band's wrist readings, not a diagnosis.
+A still frame. Motion in Show is off.
+A strap sends the gap between each beat as it happens; the band sends a heart rate about once a second. Your best breathing pace uses the strap's beat gaps when the band smooths its number.
+A tap logs it with the time, in the Quick log's own file. Mood is on Tools > Quick log.
+A timed move: the clock runs, so there are no rep times.
+A volume setting, not decibels: the same setting plays louder on some headphones.
+A way's usual is the middle value of its kept runs. Worked out on this phone.
+A word or two
+A word or two: fever, new shoes
+A year of made-up band days, run through the app's own code. It takes a few seconds; nothing real is shown meanwhile.
+AI insights are off.
+AI insights are off. They need your own free Groq key.
+AI read
+APK file, SHA-256
+About 10 minutes, free, with your own Google account: only you can do it.
+Active minutes and the sitting days come from the band's minutes kept on this phone; strength workouts from the band's last 30 days.
+Add a note
+Add a weigh-in on Weight to turn grams per kilo into grams.
+Add another note
+Add your age and resting heart rate in Settings > Your body and goals: the load is counted by your zones.
+Add your age and resting heart rate in Settings > Your body and goals: training minutes are split and counted by your zones.
+Adds only what this phone lacks, never a day twice
+After 3 minutes the phone says stop: sit down at once and stay still for a minute. A stair is lower than 30 cm; use the same step every time.
+After a workout or a day of circuits, rate here how hard it felt: one tap, 1 to 10.
+Against the band's resting figure
+Against your other days
+Air Live asks Open-Meteo for the forecast at most every 3 hours, with your place rounded to about 1 km; nothing else about you is sent.
+Air Live asks the Mapsforge download mirror for its list of regions only when you tap here. Each region shows its size before anything is downloaded.
+Air Live is locked
+Air Live keeps your phone's alarm times from now on; each morning is sorted once its night has synced.
+Air Live signs each send with a secret it makes on this phone. Your server keeps a copy, to check that a send came from your phone, unchanged.
+All
+All games
+All your views
+Allow screenshots for 10 minutes
+Also used by the fitness walk test.
+An .airnum file made in another Air Live, picked in the phone's files
+An address on a home network looks like 192.168.1.20.
+An experiment is running; one runs at a time.
+Android's permission is a second lock: the app's page in the phone's Settings > Apps > Permissions takes it back.
+Android's secure-window flag goes on every Air Live page: recent apps shows a blank card, and screenshots and screen recordings of the app come out black. Allow screenshots lifts it for 10 minutes, then the block is back by itself.
+Animations are off on this phone, so this is a still frame.
+Another test is running: stop it first.
+Any app on this phone can read these announcements while this is on. Each carries only the bpm, the zone and the time; nothing leaves the phone unless an app you set up sends it.
+Anything that would save, change or send real data (Connect, Record, logging, the tests, AI, exports, the other switches) says Not in demo mode.
+App lock
+Approve each request
+Approve each request is on: each request waits for your Send with its exact text.
+Approved for this server: the daily send goes by itself after 08:00.
+Apps you allow may ask for one wrist buzz
+Arm
+Arrange
+As printed on the report; leave an end blank when it has none.
+As still as the sensor can feel. A hand is rarely this still: was the phone resting on something?
+Ask about your week, last night or your recovery. Only rounded numbers are sent.
+Asked, not allowed yet
+Asking Groq…
+Asks the phone's own lock when Air Live opens
+At most once a day, as the window starts
+At most once a day, at the start of that day's window. Android may move it by a few minutes; with One notification a day on, it waits like the other reminders.
+Automation commands
+Backup file
+Band
+Band workouts are the last 30 days your band shares. Their drop is over 2 minutes, a circuit's over 1, so the two are shown apart.
+Battery cost: not measured yet (it needs 2 hours with this on, off the charger).
+Battery saver is on, so Show holds still.
+Beats from your band: its last check shows it sends a fresh number most seconds.
+Beats from your strap: the gap between each beat.
+Beats per 100 m each minute: a line that climbs is the drift.
+Bed to wake on the right; the light to seek and to avoid under each day. All on your own clock.
+Bedtime = the start of each night your band saw. A group with under 5 nights is not counted. A pattern, not a cause.
+Behind your usual by more than
+Best time to charge
+Best-day recipe
+Blank NFC stickers are cheap and sold in packs; the app side is free.
+Breathe in
+Breathe in fully
+Breathe normally
+Breathe normally and keep still.
+Breathe out
+Breathe out slowly
+Breaths a minute along the bottom; the bar is the average swing within a breath at that pace.
+Broadcast action
+Build a filter from plain rows, like sleep under 6 h and weekday
+Buzz inbox
+By hour: the zone strip under the graph (tap an hour to zoom).
+Calls start with your next recording, at most one every 15 seconds; music gets quieter while it speaks. Heart rate from your band, distance and pace from the phone's GPS.
+Calories against what you ate: Close today's gap, on Calories burned.
+Camera not allowed. Allow it under the phone's Settings > Apps > Air Live > Permissions to use this view.
+Camera picture
+Carb-burn hours
+Carbohydrate in efforts
+Cardio and peak minutes count double: Fitbit's rule, applied by Google.
+Cards appear as your band syncs or connects.
+Cards are made on this phone and leave it only when you tap Share. A tag holds only a link that opens Air Live, no health data.
+Carries on while the app is open, and in the background when allowed.
+Carry the phone in a trouser pocket. It costs band and phone battery: the band stays linked and the phone's motion sensor stays on while this is on; a notification says so, with Stop.
+Catch-up nudge
+Catch-up plan
+Charge and wrist read the band live, so they work while it is linked to this phone (Air Live open, recording, or holding the link). Awake = outside your usual bed and wake times.
+Charge rate
+Charge time not measured yet: the band has not been seen charging while linked to this phone, so no rate is assumed and the window is the whole hour.
+Check the number before it is kept
+Check this copy
+Checked after its time by your band.
+Checked by your tap, not the sensors. A test day with no tap after 2 days is left out as not known.
+Checking the last 7 days…
+Choose where to save
+Choose where to save it
+Chosen apps
+Climb
+Climbs of a floor or more show here once Notice climbs is on (MOVE > Steps today).
+Codes, units and schemas, and what is left out
+Commands from apps on this phone are carried out
+Commands received
+Commands to paste, and the log
+Compare with
+Compares set with set: each fade beside the same exercise's median fade over the 4 weeks before.
+Complete days only: today joins once it is over.
+Connect your band first: this game reads its live heart rate.
+Connect your band first: this test reads its live heart rate.
+Connect your band to compare: the strap is linked.
+Connect your band to move it
+Connect your band to see your heart rate rise and fall with each breath.
+Connect your band to see your heart's rise for each floor.
+Connect your band: spikes are found only while it is linked to Air Live.
+Cool-down
+Copied: paste it into your bug report.
+Copy it into your server now (the spaces are only for reading). It is kept on this phone only and never shown whole again; a new secret replaces it.
+Copy the commands
+Copy the contract
+Count again
+Count left (optional)
+Counted by the motion sensor in your pocket.
+Counted by the phone in your pocket.
+Counted by the proximity sensor under your chest.
+Counted by the sensor.
+Counted once Air Live has read its folder.
+Counted, minutes 10 to 30
+Counting once Health Connect is read.
+Counting starts with the first pressure reading.
+Counting your days…
+Counting: hold the pace evenly to the end.
+Counting…
+Counts every record type Air Live may read, by the app that wrote it. Takes a while; counting only.
+Counts while this screen is open, from the moment it opened.
+Cravings and medicines
+Current run and best run
+Cut short by an alarm
+Daily target
+Daily totals
+Dashed: the next 28 days with no load (if you rested).
+Dashed: the next 28 days with your usual week (if you keep your usual week).
+Day lines, the band's minutes, kept lanes, live heart rate and HRV, notes on the heart graph, day notes
+Day shown
+Day totals
+Daylight needs Sample the room light on (SLEEP > Phone at night).
+Days
+Days in a row at or above your usual
+Days you tagged in WEEK > Go to a day.
+Delete all history on this phone?
+Delete the ledger
+Delete the map
+Delete this number
+Delete this view
+Demo mode
+Dim deep red on black, so it keeps your eyes used to the dark; it moves a few pixels each minute so nothing burns in.
+Don't send
+Doors for other apps
+Drag across the picture to move through the day.
+Drain
+Drawing today's grid…
+Drawn from your beats · not an ECG
+Drop in bpm after it ended
+Drums wait for your steps
+Each bar starts at its slot's hour (06 = 06:00 to 08:00).
+Each comes once a day, maybe a few minutes late while the phone sleeps. Worked out on this phone from your band's days.
+Each command is carried out and logged below.
+Each dot is a try: across, hours asleep the night before (your band); up, the median reaction. The newest is larger.
+Each is off until you switch it on and opens only to apps on this phone. Nothing here sends anything off the phone.
+Each line on its own scale: its lowest day of the range at the bottom, its highest at the top. Lines that rise together are a link, not a cause. Counts that add up through the day join the next morning.
+Each minute's average from your band; the line is your sleeping level.
+Each month's best on each side; the gap is left minus right.
+Each month's best.
+Each number needs 10 days on each side of the date.
+Each number's (i) says the same, with what it is not and its known weakness.
+Each of these is a chart, a list or a sentence with no single value; it stays on its own screen.
+Each pace's swing shows when its 2 minutes end.
+Each point is one gap between beats in milliseconds: a longer gap is a slower beat.
+Each point is one minute's pace, lower is faster; minutes counted along the bottom. Shaded: the second half. Tap a point for its minute.
+Each recording with its GPS points, and the day trails
+Each rep the sensor counts is timed here, the first from the start of the set.
+Each result you keep shows here, with the hour's temperature.
+Each run, newest first
+Each runs on its own screen with its history, as in Heart tests > Games.
+Each step and the time it was held
+Eating window
+Edit
+Edit own number
+Edit this number
+Edit this view
+Edit view
+Efforts need your heart zones: your age and a resting heart rate (Settings > Your body and goals).
+Empty until you switch on something that goes online: the street map, the weather, the offline map download, the Google account, AI insights or the push to your own server.
+Encrypt the stored history
+Encrypted
+End starts the 5 minutes after. Stop ends it all now (no after part).
+Ended
+Energy
+Every Air Live page shows your health numbers, so the block covers all of them.
+Every change shows at once.
+Every day's band minutes stayed under zone 1.
+Every finished experiment lands here: works for you, no effect or not finished, with its size and its days.
+Every group the AI mask allows is in the file
+Every number by weekday and hour
+Every request waits for your Send, with its exact text; the daily read too
+Every value comes from fixed formulas of the date, so the same day always shows the same numbers. No real person, place or device is in it.
+Everything you drank between the two weigh-ins.
+Exactly as it would be sent
+Experiments, food, sleep habits, heart checks, training and the rest of 4.3 to 4.13
+Explain this number
+Extra for Start a session (optional)
+Extras
+FHIR R4
+Fasted fat-burn minutes
+Fasted fat-burn minutes need your age for the fat-burn band (Settings > Your body and goals).
+Fat share, estimate
+Fills in as your band's days sync.
+Fills in with your band's minutes.
+Find a number: sleep, steps, zone
+Footer on the page: "Made by Air Live on this phone. Home readings, not a medical record."
+For example a Polar H10 chest strap or a Polar Verity Sense arm band. Air Live works without one; with one, the checks that need the gap between beats can use it.
+For example steps / sleep
+For showing Air Live to someone or for screenshots: a Sample banner on every screen, and no real number anywhere.
+For the app that asks
+For the estimate (asked once)
+For the waist-to-height ratio; Health Connect's height is used when an app saved one.
+Format
+Formula
+Four 7-day blocks: each holds every weekday once, so a weekday habit cannot tip the answer.
+From the clock.
+From the gravity sensor.
+From the motion sensor, smoothed: this phone has no gravity sensor.
+From your maximum heart rate (220 − age, or your real maximum when its switch is on) and your resting rate: the reserve's 50, 60, 70, 80 and 90 %.
+Get a free key at console.groq.com > API Keys. It is stored encrypted on this phone (Android Keystore), never shown again, never backed up and never in a log.
+Get ready
+Google had nothing for the last 7 days. Your band's data reaches Google once the Fitbit app syncs it with this Google account.
+Google's page opens in your browser. Tick all three permissions; Google may say the app is not verified, because it is your own project.
+Greyed until the band buzz passes its check
+Growth by week
+Health Connect asked to wait; carrying on soon.
+Health Connect gives Air Live 30 days until you allow it older data.
+Health Connect is not linked, so nothing can be counted.
+Heart line
+Heart rate also falls by itself after a peak: an action's fall is a link, not a cause.
+Heart rate and nothing else; minutes with steps are left out.
+Height: from the air pressure, read by this phone just before Go and just after the top.
+Held back
+Hidden previews and no screenshots
+Hide previews and block screenshots
+History encrypted
+History encrypted on or off, here or on the phone that made it
+History encrypted on this phone
+Hold a tag to the back of the phone
+Hold still
+Hold still at the end
+Hold still at your start
+Hold still at your start for 2 seconds until the buzz, move slowly to your end point, and hold still there for 2 seconds until the second buzz. Good to about 1 degree.
+Hold the phone as you usually do and tap only when the panel shows Tap. A tap while it says Wait puts the next change off.
+Hold the phone firmly in one hand and box. Each round is 60 seconds of work, then 60 seconds of rest in which your heart's drop is measured. A 5-second count starts it.
+Hold the phone flat against your chest with both hands. At the tick, lift one foot and stand still for 30 seconds; the chime ends it. Stand near a wall or a chair.
+Hold the phone flat: the heading shows in a moment.
+Hold the phone in one hand, arm out in front of you, as still as you can. It starts at the tick after 3 seconds; hold until the chime.
+Holidays and days away
+Home
+Home numbers for a doctor
+Home's way needs a location fix: turn Location on.
+Home's way shows once Air Live knows home: name a place Home on Places, or it finds where you spend your nights.
+How
+How a hex is claimed
+How it adds
+How the lock works
+I copied it
+If the key is ever lost
+In for 4 seconds, out for 6. With Vibrate on, a soft buzz marks each in-breath, so you need not look.
+In the automation app, add a trigger for an Android broadcast (often called Intent received) with one of these actions.
+In the automation app, add an action that sends an intent (often called Send intent) with Target Activity, one of the actions and the package above.
+Indoor pace (Tools > Phone sensors) uses the walking stride until you calibrate it with a walk.
+Information, not a diagnosis. Worked out on this phone from your band's heart rate.
+Inside HTTPS, Android writes its own Host, Connection and Accept-Encoding lines; the body and the signature are as shown.
+It asks for Nearby devices (show itself) the first time. While it is on, Air Live keeps the band linked with the screen off; its notification says so, with Stop.
+It floats over other apps: go home or open any app and it stays in a small window you can drag anywhere.
+It starts with a short buzz; lift it to end.
+It stops by itself at noon. The phone stays awake for it: plug it in.
+It waits for your band's resting heart rate: none yet.
+It works on the smart wake window's alarm above: arm the window for tonight.
+Its formula
+Its signing certificate and file checksum, to compare with the release page
+Keep
+Keep going: a minute or more draws a clear pattern.
+Keep it somewhere other than this phone: a computer, a memory card, your own cloud folder.
+Keep still at the bottom
+Keep the band near the phone with Share heart rate on. Android lists it in its own sheet; tap it once.
+Keep the changes
+Keep the phone there for 2 seconds.
+Keep them
+Keep this number
+Keep this view
+Kept encrypted on this phone (Android Keystore), never shown again, never in an export or a backup.
+Kept on this phone
+Kept out by your switches
+Kept with your results.
+Lanes under the graph share its time, scrub and zoom.
+Last backup file
+Last block
+Late screens, late food and late exercise often show here before they show in the sleep score: a pattern to look at, not a cause.
+Lay the phone face down on a table or your lap to start.
+Lay the phone on the mattress near your pillow, then tap Start. Android does not let it start by itself.
+Lay two or three of your numbers over each other on one time axis, name the view and keep it
+Layers
+Leave the phone until the 2 minutes are up.
+Left against right is left out: the other leg's steps barely reached the phone in this pocket.
+Left out
+Left out of every request, the daily read, Ask your data and the masked digest file, on top of the fixed mask. The next request below is already without them.
+Left out of this file, as from every AI request
+Lie on your back with the phone in a pocket or on your chest. After 2 minutes Air Live says stand up: stand and stay still for a minute. Keep still while lying: a big move starts the 2 minutes again.
+Lie on your back, lay the phone flat on your chest, screen up, and breathe normally for a minute. Keep still and quiet: the count is worked out when the minute ends.
+Lift the phone to end.
+Lifts the block while you share a screen
+Light and loudness from the bedroom check, 5 minutes either side; loudness is the microphone's own level, not calibrated.
+Link your band to see your heart at the start and the end.
+Lock again after
+Lock now
+Lock with your fingerprint or PIN
+Log what you ate today on Eating and fasting to see the walk that closes your gap.
+Looking for a free half hour…
+Looking for bulbs…
+Looking for slumps in your band's days…
+Looking for straps that share heart rate… Put yours on: a chest strap wakes with skin contact.
+Looking through your band's minutes of the last 90 days…
+Lost password = lost backup.
+Lost password = lost backup: nobody can open the file without it, Air Live included. Air Live never keeps it.
+Made on this phone and written only where you choose. Air Live sends neither file anywhere.
+Made on this phone, no recordings. Settled = your 5-minute average at or under your band's resting heart rate, held 10 minutes (the fall-asleep timer's rule); then it fades out over 2 minutes, 90 minutes at the latest. The band link stays on while it plays.
+Made on this phone; it leaves the phone only when you pick where to send it.
+Make a backup file
+Make a new secret
+Make a number
+Make a number of your own from a formula over the numbers above, like steps / sleep or active minutes x 2 + circuits. It gets its own history and usual range.
+Make a number of your own from a formula over your numbers, like steps / sleep
+Make the secret
+Make your own number
+Making the digest from your kept days.
+Making the page…
+Making the sample year
+Making the sample year…
+Mark a change in your life on Go to a day to set every number before and after it
+Mark the dates you got sick. The app lines up the 7 days before each one, so you learn your own early signs.
+Masked digest
+Masked digest file
+Meal tap
+Measure again
+Method
+Minutes from the band's wake to each first.
+Moments buzz with Buzz language on (Settings > Sound and haptics) and sound with Sound in Show on.
+Month medians
+More from your history
+Most rungs
+Motion is off, so the day moves an hour at a time.
+Move
+Move grid
+Move through the screens: each one's frames show here.
+Movement
+N
+Name
+Name Home in WORKOUTS > Trails to tell home days.
+Name Home in WORKOUTS > Trails to tell nights away from home.
+Name Work in WORKOUTS > Trails (or spend weekdays there) to tell office days.
+Name it
+Name it, for example No screens after 22:00
+Name your habit to start.
+Needs Health Connect's nutrition and hydration reads. Turn them on in Settings > Permissions.
+Needs Physical activity for the steps; without it every climb shows as not sure.
+Needs WORKOUTS > Trails on
+Needs WORKOUTS > Trails on, so each night has the place it began.
+Needs WORKOUTS > Trails on: your walks come from the day's trail.
+Needs a resting heart rate from your band to count calm minutes.
+Needs a screen lock on this phone first
+Needs at least 3 of this morning's resting heart rate, HRV, sleep and skin temperature.
+Needs the alarm times this phone reads each evening; none were kept for these nights yet.
+Needs the band's calories from Health Connect: they could not be read yet.
+Needs the band's steps or the phone's step counter for the last 7 days.
+Needs usage access (above) for the screen minutes.
+Needs your age for heart zones, so a hard day can be found (HEART > Zones).
+Needs your age for the zones
+Needs your band's live heart rate: the tempo is your heart rate.
+Needs your calendar to find a free half hour.
+Needs your calendar to find a free half hour. Event times are read on this phone only.
+Needs your place for the forecast.
+Needs your place for the forecast. Air Live sends it rounded to about 1 km.
+Needs your walking price first
+Neither
+Network requests
+Never in it: the Groq key, Google sign-in, any other key or any setting. With History encrypted on, the history goes in opened and the file's own password locks it.
+Never send
+Never-send groups
+New own number
+New view
+Night 1 of 2
+No 14 days of falling trend in your kept weigh-ins yet to compare with.
+No Air Live backups in your Drive yet.
+No actions yet. Add two or three short things that work for you; the app offers them when stressed minutes pile up.
+No angle measured by this day.
+No app allowed: every read is refused and logged.
+No app allowed: every request is refused and logged.
+No app chosen yet: the guard watches only the apps you pick.
+No app has asked yet. An app asks Android for a group's permission, then reads; that first read is refused and listed here for you to allow.
+No app has asked yet. An app asks Android for the buzz permission, then sends a request; that first request is refused and listed here for you to allow.
+No backup yet.
+No band minutes in the last 90 days yet.
+No band minutes in these 4 weeks.
+No band reading during the run: punches only.
+No band reading in the last 5 seconds.
+No band reading: punches only.
+No band reading: this try keeps no peak heart rate.
+No band readings in the 7 days before.
+No band workout in the last 30 days.
+No band workout today yet: type the session's minutes.
+No bedtime stands out yet for your sleep.
+No blood tests typed in this range.
+No bulb answered. Check that it is on this Wi-Fi and its local control is on, or add it by address.
+No bulbs yet. Find them on this Wi-Fi, or type a bulb's address below.
+No buttons of your own yet. They show on Tools > Quick log, next to coffee and water.
+No camera app answered on this phone.
+No camera on this phone.
+No cause is claimed: these are counts of what sat next to each run.
+No change marked yet. Mark one below for today, or on any past day in WEEK > Go to a day.
+No check-up day kept yet.
+No circuit in the last 90 days.
+No circuit in the last 90 days: band workouts are on the full view.
+No circuit this week yet: your reps by movement type show here.
+No clear stand-up on this day.
+No cues: sit, breathe as you like, lift the phone when you are done.
+No dates marked yet.
+No day has every number of this formula yet.
+No day pairs at this lag.
+No days read yet.
+No device connected. On the bike, watch or app, look for a Bluetooth heart rate sensor.
+No doses logged yet.
+No effort yet today: the estimate shows with the first one.
+No experiment running.
+No festival or travel days tagged yet. Tag a day from WEEK > Go to a day.
+No full day kept yet.
+No gaps of 15 minutes or more today.
+No group stands out yet.
+No heart rate on this route, so no heart drift.
+No heart rate on this route, so the pins sit on the route only.
+No heart reading today yet.
+No hours left today before 21:00.
+No kept day with worn minutes yet.
+No kept days yet.
+No leaderboard and no one else: every best is yours and stays on this phone.
+No less REM on alarm mornings: an average, from your band's stages.
+No lines kept for this day and kind.
+No live band reading now: hold time only.
+No live band reading now: jumps only (heartbeats per 100 jumps need the band).
+No live band reading now: punches only (the peak and the drop need the band).
+No live link today yet: every minute on the graph is the band's sync.
+No map pack yet. Choose one region below: it is downloaded once, then the map is drawn on this phone with no signal and no map server.
+No map pack, and this build cannot download one: it has no Internet access.
+No minutes are kept for these, so they stay at the day's value through the replay.
+No minutes kept for this day.
+No month differs from the rest of your year by more than chance and the set sizes.
+No night from your band ends on this day.
+No nights counted yet.
+No notes yet. Add a short note on a day from Tools > Quick log, any number's history or Go to a day; it shows as a dot on every chart.
+No numbers written for the door yet: Air Live writes them within a minute while it runs.
+No numbers yet today
+No pattern passed the chance check
+No photo pins yet. While you record a route, take photos with your camera app, then tap Pin photos under Stop recording.
+No point passed the number check, so nothing is shown.
+No promise checked yet. From 17:00, Today asks for tomorrow's.
+No readings yet. Type one from your cuff, or let your cuff's app save to Health Connect.
+No results yet. Type them from a lab report, each with the range printed on it.
+No rows yet. Add one below; rows are joined by and.
+No screen is watching yet
+No sensor for this on this phone: tap One more for each rep.
+No sleep to map: the band's nights have not reached Air Live yet.
+No spike while you sat still today yet.
+No steps, workout, call or event at the time. What was it? One tap each, one at a time.
+No stop of a minute or more in the last 7 days.
+No stress minutes to map: they need the band's resting heart rate and its minutes.
+No test day yet.
+No test run on this phone yet.
+No training load in these 7 days
+No view kept yet. A view lays two or three of your numbers over each other on one time axis.
+No waist entries yet. Add one on Weight.
+No wake mission yet: choose one under Sleep debt > Wake missions.
+No weather kept yet. Weather is read while Places is on and the phone knows roughly where you are.
+No weigh-in yet: type your weight.
+No zone 2+ minutes to map: heart zones need your age and resting heart rate, and hours with 30 minutes worn.
+No zones
+None kept out
+None kept yet.
+None yet.
+None: every group on the list above may be sent. Never send, in AI insights, keeps a group out of every request.
+None: every weigh-in of the period is within 2 hours of your usual time.
+Normal spread
+Not answered yet
+Not checked yet
+Not checked yet.
+Not in this list
+Not judged
+Not measured yet: Air Live times reading the last 30 days right after the history is encrypted.
+Not read yet.
+Note
+Notes and recordings joined by their time
+Notes, day notes and recordings this phone has stay as they are
+Nothing added yet. Add a medicine or supplement below with its times; log each dose from Tools > Quick log.
+Nothing claimed yet: map hexes you walk through in your fat-burn band while a route records
+Nothing has been sent yet. Send this sends these bytes now, and from then on the daily send goes to this server by itself.
+Nothing has gone online: this build cannot. A request a part of the app would have made shows here as held back.
+Nothing is kept from a trace that is not clean.
+Nothing is uploaded. Android's share sheet opens next and you choose where it goes.
+Nothing leaves your Wi-Fi: the page comes from this phone, not from the internet, and the TV gets only the numbers on the page.
+Nothing pinned yet. Hold a tile to pin it.
+Nothing pinned yet. Tap the pin beside a number below.
+Nothing planned today.
+Nothing read from Health Connect yet.
+Nothing readable yet.
+Nothing sent yet.
+Nothing sent yet. The last 20 requests are kept here, each one viewable and deletable.
+Nothing synced from your band is in Health Connect yet.
+Nothing to download in this folder.
+Nothing to move.
+Nothing to offer yet: your list below is empty.
+Nothing to replay yet: today's heart rate and steps fill this as the band syncs.
+Nothing yet: it fills in from your band's synced heart rate and from workouts with the band linked to Air Live.
+Nothing yet: record a route (WORKOUTS > Record a route) and walk in your fat-burn band.
+Now move
+Numbers
+Numbers to watch
+Numbers with under 3 days kept are not listed.
+Numbers without a tile
+Off = not part of your floor. A small floor you meet every day beats a big one you miss.
+Off by default. What leaves the phone: the totals below, to your own server only, once a day after 08:00 for the day before.
+Off. When on, Air Live asks Open-Meteo for today's forecast at your place rounded to about 1 km.
+Off. With it on, each climb of a floor or more is told apart: with steps the stairs, without steps the lift.
+Off. With it on, the minutes you hold the phone low (the screen within 30 degrees of flat) show here.
+Off. With it on, the pressure through the day and its change from one night to the next show here, set against how you feel.
+Off: Air Live's command screen does not exist for other apps; switching on adds it.
+Off: no app can read anything
+Off: no app can send a command
+Off: no reminder
+Off: only for a broker on your own network
+Off: requests are refused
+Off: switch on Air pressure on Your heart in your day
+Off: the coach as before
+Off: the door does not exist for other apps, and Air Live keeps no copy of the numbers for it.
+Offered while your fasting clock runs.
+Offers come from your own data: What helps your sleep, Week by hour and your nights by weekday. They need a few weeks of your band.
+On Android 14 and newer, Android names the sender itself when the app shares its identity; before that, the PendingIntent names it.
+On the release page: the APK file's SHA-256. It matches the file's number above when you installed from that file.
+On the release page: the signing certificate's SHA-256. A different one means someone else signed this copy.
+On-par streaks
+On: a Sample banner on every screen
+On: every number on screen is made up. Your own data is untouched and back the moment you switch this off.
+Once a day after 08:00, for the day before; at most 4 tries a day, 30 minutes apart. Each send is also a line in the request ledger.
+Once a day, when you are behind your usual
+Once a month, on a rested morning, in the same order. Each is due 30 days after you last did it.
+Once an evening, 30 minutes before lights out, maybe a few minutes late while the phone sleeps. The data check says only what Air Live knows then, so it never warns about an old reading.
+One experiment runs at a time; start an offer when the running one ends.
+One file at a time in the background; a closed app carries on where it stopped.
+One odd night can be a single bad reading, so the flag waits for a second night in a row.
+One password-protected file you keep yourself
+One tap starts it today with 7 normal days, then 14 test days.
+Only for something you may leave out on normal days. Never stop a medicine to test it; that is a question for whoever prescribed it.
+Only routes you record count: the map adds no GPS of its own, and the hexes stay on this phone.
+Only the days it lacks are added, never one twice
+Open App info
+Open Move reminder
+Open a shared number
+Open formats
+Open mHealth
+Open security settings
+Open this address in the TV's or laptop's browser
+Open this day on every lane
+Open to the apps you allow
+Or ask in your own words
+Or your own words
+Other days with stand-ups show here.
+Outside the lock
+Outside, on flat ground. After Start, wait for “Go”: then walk 1.6 km as fast as you can without running. The phone speaks “Done” at 1.6 km.
+PIN
+Pace against your usual
+Pace and averages leave paused time out. It goes on when you move.
+Pace lines
+Pace the breathing coach by buzz
+Package
+Pair any chest strap or arm band that shares heart rate over Bluetooth, for example a Polar H10 or a Polar Verity Sense. Nothing to buy for Air Live to work.
+Passed
+Password
+Paste your key (gsk_…)
+Patterns
+Patterns in your days
+Paused.
+Permission the app declares and asks for
+Phone and band buzz
+Photo not available: pick it again
+Pick a morning you can keep each month: rested, before coffee and breakfast, the steps in the same order.
+Pick another file
+Pick at least two numbers to see them together.
+Pick one thing with a time. The sensors check it the day after.
+Pick the backup file
+Pick where you are flying to.
+Picked in the phone's files
+Pictures and sounds made from your own numbers, for when you want to look rather than read. Nothing here is on the daily screens.
+Play from 00:00
+Playing
+Preview
+Preview, last 30 days
+Protein target, grams per kilo
+Put the other device in its heart rate sharing mode first (a chest strap shares as soon as it is worn). Your own band is left out of the list.
+Put the phone in a front trouser pocket. After the tick, jump straight up and land on both feet with straight legs: up to 3 jumps in 10 seconds. The best counts.
+Put the phone in a trouser pocket and skip at an even pace. Each landing is a jump; pauses over 2 seconds are left out. Pause, then End session, to finish.
+Put the phone in a trouser pocket. At the buzz, walk at your usual pace on a straight, level path for a minute; a double buzz ends it.
+Quiet now
+Range
+Read What is sent once, then switch AI insights on.
+Read and send
+Read-only door
+Readiness today: not known yet, so it moves nothing.
+Reading 7 days of Health Connect…
+Reading Android's record…
+Reading Groq's model list…
+Reading Health Connect…
+Reading the air pressure at the top: 2 seconds.
+Reading the day's minutes…
+Reading the installed file…
+Reading the ledger…
+Reading this day's lanes from what Air Live keeps on this phone.
+Reading this phone's apps…
+Reading this phone's settings…
+Reading today's forecast…
+Reading your alarm and your band…
+Reading your band's minutes for the beats each circuit used…
+Reading your band's minutes…
+Reading your band's nights…
+Reading your band's synced minutes…
+Reading your days
+Reading your history by month…
+Reading your recorded routes…
+Reading your views…
+Reading your weigh-ins and food log…
+Readings a cuff app saves to Health Connect show here once Air Live may read blood pressure there (Settings > Permissions).
+Reads
+Reads the installed APK once, on this phone; a few seconds. Nothing is sent.
+Recent apps shows a blank card; screenshots come out black
+Recent mornings
+Record a route first: a workout card needs a recording.
+Recording a route now: its distance shows on the session.
+Recording, the band link and Health Connect reading go on in the background as usual: your own data keeps growing while the sample is on show.
+Recordings and trails
+Records per app in Health Connect, all time. Air Live reads only the band's app.
+Recoveries so far
+Remind me when the window starts
+Reminder
+Reminders are off until you switch one on (here on the item, or in Settings > Alerts and reminders).
+Remove also signs out and deletes the cached readings from this phone.
+Remove animations is on for this phone, so every change shows at once.
+Rep times from 4.12 on: this circuit was kept before them.
+Repeat the week
+Replay a day
+Replay reads the minutes kept on this phone, so it is off while demo mode is on.
+Request ledger
+Requests
+Rest the phone on your shin, arm, thigh or back and it measures how far the joint bends, kept left and right, month by month.
+Restore
+Restore from a file
+Ringing again: the wake proof saw your heart still near its overnight middle.
+Ringing now.
+Rounds
+Routes are left out: the exercise route permission is off in Health Connect.
+Rules every band buzz keeps
+Run
+Run through the app's own code
+Runs of days below your usual
+SHA256SUMS
+Sag or tilt past 10 degrees for 2 seconds gives a form note (a short buzz). The hold ends when the phone tips past 45 degrees, or on Stop; a hold cannot pause.
+Same clock as yours on that date: nothing to move.
+Same morning, same order, same hour make them comparable. Lower or higher is not better or worse by itself.
+Sample numbers. Pins, order and replay are off while demo mode is on.
+Sample numbers: pins and order are off while demo mode is on.
+Sample: every number here is made up
+Save a server and make the secret first, then show the payload again.
+Save as a file
+Save to Downloads
+Save your OAuth client first.
+Screen minutes are kept one number a day from the day Usage access is on; the first full day shows tomorrow.
+Search a city or time zone
+Search your notes
+Search: a host, a kind, a word sent
+Searching every line…
+Seasons
+Seek the afternoon and evening light there; keep early mornings dim.
+Seek the morning light there and keep evenings dim.
+Send
+Send daily totals
+Send it now
+Send it to the package
+Send this
+Send this request?
+Sends
+Sends only this number's rounded days and weeks, with your usual range.
+Server, secret and preview
+Session games
+Set a PIN, pattern or password in Android's settings first; Air Live uses that lock and never one of its own.
+Set a daily gap to see the walk that closes it.
+Set an alarm on this phone, or wear your band for 3 nights, and the lights-out time for your sleep need shows here.
+Set your age (Settings > Your body and goals) so Air Live knows your fat-burn band; your recorded routes then claim hexes.
+Settings > Band and data
+Settling, not counted
+Seven days, morning and evening: two readings a minute apart each time. The averages leave day 1 out.
+Sex (the formula has a term for it)
+Sex, for the formula
+Shaded: breathing in.
+Shaded: during. Before and after are either side.
+Shakes count while Air Live is on screen or recording, never during a phone test. Each marker shows on the heart graph with your notes.
+Share as a file
+Share hands the file only to the app you pick in Android's share sheet; Save writes it where you pick. Air Live sends it nowhere.
+Share this range
+Show the exact payload
+Showing itself as a heart rate sensor
+Shows after a minute with headphones on.
+Shows after the screen has been on for a minute.
+Shows after two nights of readings
+Shows from your saved walks and runs with the band's heart rate.
+Shows from your saved walks and runs with the band's heart rate: none with a steady part yet.
+Shows once WORKOUTS > Trails has days.
+Shows once WORKOUTS > Trails is on and you walk.
+Shows once Work is named or found in WORKOUTS > Trails
+Shows once a morning has its first steps.
+Shows once a walk or run is saved.
+Shows once there are readings in two different hours.
+Shows the morning after a band night
+Shows the morning after a band night.
+Shows the whole app with a year of made-up data
+Shows when the band gives at least 3 of this morning's resting heart rate, HRV, sleep and skin temperature.
+Shows while GPS is on: during a recording, or with Trail on.
+Side
+Sign in to keep a backup in a hidden Air Live folder on your Google Drive.
+Sign in to read Active Zone Minutes, time in Fitbit's heart zones, active minutes, sedentary time and your stride from Google's cloud.
+Sign out and in again, and tick every permission, to use the parts left unticked.
+Signing
+Signing certificate, SHA-256
+Signs
+Sit comfortably. Breathe normally and tap at the end of each of three breaths out. Then breathe in fully, tap, and let the breath out as slowly as you can; tap again when it ends.
+Sit down at the same time each morning, before coffee, and keep still and quiet for 3 minutes. Air Live keeps the lowest minute of your heart rate.
+Sit still and breathe as usual. Do not hold your wrist or neck: feel for the beat, then tap the pad with each one. Your heart rate stays hidden until the round ends.
+Sit still for a calm pattern, or start it during exercise. A minute or more; it stops by itself after 10 minutes.
+Sit still. Breathe in as the ring widens and out as it narrows, about 11 seconds a breath.
+Sit still: this minute is the score.
+Sit upright and breathe with the circle. It changes pace every 2 minutes, from 7 breaths a minute down to 4.5; a chime marks each change.
+Sit, tap Start and follow the guide: in for 4 seconds, out slowly for 6. The minute counts the beats your heart rate drops.
+Sitting, 1 min
+Sketching your week…
+Sleep (band)
+Slow breaths and stillness: let your heart settle into the zone below.
+Slowly, to your end point.
+Slump finder
+Solid line: this month. Dashed line: last month. Lengths from 10 seconds to 60 minutes.
+Span
+Sparks come with your band's beats
+Speed on this phone
+Spikes are found live, on today only.
+Stand and keep still. The phone notices the stand; if not, tap below.
+Stand at the bottom of two or three floors of stairs. Tap Start and keep still for the 3-second count; at the buzz, climb as fast as you safely can, a hand near the rail. Tap At the top the moment you arrive, then stand still.
+Stand facing the step. The clicks start at zero.
+Stand still and breathe easy
+Stand up now
+Start a recording in Record a route first and its distance shows on the session.
+Start and stop from automation apps
+Start camera below. The picture is only shown, never kept.
+Start counting
+Start fresh
+Start it when you lie down; the band link stays on until your heart settles, which costs band battery.
+Starting · the first checkpoint comes within a second
+Starting…
+Starts from 23:00 and 07:00: your usual times show after 5 band nights.
+Stay as you are while your heart comes back.
+Stepping, 3 min
+Steps on the drums
+Steps up and down in the day are floors and hills; the weather moves it slowly, over hours.
+Still going
+Still minutes only, against the same times on days without the tap. A pattern, not a cause.
+Stop and Snooze work as they always have.
+Stop needs
+Stopped
+Stopping keeps what came so far; Download goes on from there.
+Swing at each pace
+Swipe for later hours. A check = inside every limit you set; a dash = outside at least one. Feels-like temperature, US air quality index, UV, chance of rain.
+Switch a group on to keep it out of every request, on top of the fixed mask: the taps, Ask your data, Explain this number, the daily read and the masked digest file.
+Switch on Read the air pressure under Tools > Your heart in your day.
+T
+T test day, N normal day · ✓ counted, ✗ not kept, ? not known or no reading, – tagged, … waiting for data.
+TLS
+Taken and Skip on the notification log the dose.
+Tap
+Tap a day to open the whole app on that day.
+Tap a note to open its day: the whole app as it stood that evening, with the note on Go to a day.
+Tap a trend to open its history.
+Tap a view to open it; the arrows move it up or down. The Trends card lists the first five. Rename, change or delete a view on its own screen.
+Tap an action, then hold a blank or rewritable tag (NTAG213, 215 or 216 stickers work) to the back of the phone until it says written.
+Tap just before a trade, a purchase or a hard talk. Your state is kept; tap good or bad once you know.
+Tap one for its history. The finest detail is how often the band writes that record.
+Tap one to see its route on Record a route.
+Tap the names and signs below, or type them.
+Tap when the breath out ends (it stops by itself at 2 minutes).
+Tap with each beat
+Tap yours to pair it. Only devices that share heart rate over the standard Bluetooth service show; your band is left out.
+Tapped reps have no rep times: only the sensor's reps are timed.
+Target
+Tasks tick by themselves. A line is a row, a column or a diagonal.
+Temperature: not known (no weather reading within an hour of the session).
+Temperature: reading…
+Test days
+Tests run on today only.
+That day
+The 3 days before
+The 5 minutes furthest apart
+The 80 % easy mark
+The band syncs to Google Health every so often; a record 10 to 40 minutes old is normal.
+The band's battery: Air Live keeps the percentage whenever it changes while the band is linked, and every 30 minutes while it holds, and reads the battery column of your recordings.
+The blocks
+The change shows once this circuit has 2 runs 21 or more days apart.
+The clicks play at media volume even with Sounds off, because you started them.
+The clock runs from Go. Stop it the moment the hold ends.
+The count starts at minute 10: settle into your pace.
+The daily target needs your heart zones: your age and a resting heart rate (Settings > Your body and goals).
+The day at a glance
+The day before has no band minutes on this phone.
+The day on every lane
+The day table, the scores day by day with no look-ahead, today's insights and usual ranges, the history views and their weeks and months, a past day, the heart graph's merge, recordings and places: the same code your own data goes through.
+The dips
+The file
+The file is checked before it replaces any map pack.
+The file's first lines
+The first climb of a floor or more shows here.
+The first day you felt ill. Kept on this phone.
+The first night shows the morning after.
+The first reading shows here within 15 minutes.
+The first readings show within 15 minutes.
+The first week's goals are set on the next Monday.
+The formula needs to read before it can be kept.
+The gaps draw as the strap sends them. A strap that sends no beat gaps shows only its heart rate.
+The history key was lost
+The installed file
+The kept days and scores before then go. Health Connect keeps its own copy.
+The last 10 minutes draw here once readings come in.
+The last 7 days, 05:00 to 05:00
+The line draws as the band's readings come in.
+The line draws as the readings come in.
+The map pack you have keeps working until this one is complete and checked.
+The marker starts 50 m behind and waits 10 seconds. It runs with the screen off; Stop is in the notification.
+The number on the right is office days minus home days. A link in your own days, not a cause.
+The numbers behind it
+The other way round
+The parts' own logs
+The payload carries the signed JSON as text in body and its HMAC-SHA256 under the secret's text in sig:
+The phone says each change out loud, so the screen can be off.
+The phone's angle, not your neck's: reading in bed or with the phone on your knees counts too.
+The phone's own count shows here for the hours Air Live is open; it reads the phone's step counter about once a minute.
+The photos stay in your gallery; Air Live keeps only which photo and where.
+The photos stay in your gallery; Air Live keeps only which photo and where: the link Android's photo picker gives, the time it was taken, the route point and the heart rate then. Nothing of it leaves the phone.
+The same check on a computer, in three lines: sha256sum and apksigner.
+The same file twice changes nothing
+The screen can be off: Air Live keeps the band linked and shows a notification with Stop. Stopping early keeps nothing; the last 20 minutes are the ones that count.
+The spaces are only for reading: compare every character.
+The two do not match yet.
+The wake proof has not rung again yet.
+The walks after each run
+Then tap and breathe out as slowly as you can.
+This check is not in this build.
+This copy
+This experiment is not on this phone any more.
+This game is not in this build.
+This item is not on your list any more.
+This number is no longer kept.
+This one is checked by the phone's screen use, which needs Usage access.
+This phone does not report its lock screen, so every minute with the screen on counts.
+This phone has no NFC, so it cannot read or write tags.
+This phone has no air pressure sensor: the height is the number of steps times their height.
+This phone has no air-pressure sensor, so floors cannot be counted.
+This phone has no camera Air Live can use.
+This phone has no compass (magnetometer), so it cannot show a heading.
+This phone has no gravity or motion sensor, so it cannot measure angles.
+This phone has no gravity sensor or accelerometer to read its angle.
+This phone has no gravity sensor: its motion sensor is used, smoothed, so the angle settles a little slower.
+This phone has no gravity sensor: the motion sensor is used, smoothed, so each hold may take a moment longer.
+This phone has no linear acceleration sensor: the motion sensor is used with its slow part (gravity) taken out.
+This phone has no pressure sensor, so climbs cannot be seen here.
+This phone has no step counter, so every climb shows as not sure.
+This phone has no step counter, so there is nothing to set against the band.
+This phone lists no sensors.
+This phone ran slow, so Show stopped moving. Switch Motion in Show off and on to try again.
+This phone reports none of these sensors.
+This phone runs an Android older than 16, which has no status bar chip: nothing changes here except the rounds' bar.
+This phone runs an Android older than 16: the rounds show as a progress bar in the test's notification.
+This phone's Health Connect cannot hold mindfulness sessions yet, so breathing rounds are not written.
+This test is not in this build.
+This time zone is not known on this phone.
+This trip's date has passed.
+This view has one number left: the other was deleted. Edit the view to pick a second.
+This view is no longer kept.
+Three ways to switch off in bed. Each ends by itself when your heart reaches your resting heart rate, and the time it took is kept.
+Through the day
+Tick the apps to watch; the ones you used most in the last 7 days come first.
+Ticks are your first and last bite. At the end: the band's average heart rate over the night that starts that evening.
+Tilt guard uses it to see which app is in front: names only, kept on this phone.
+Timed from 4.12 on: this circuit was kept before, so its work, rest and reps a minute are not known.
+Times
+To 24:00
+To work
+Today so far
+Today's efforts
+WORKOUTS > Trails is off: no new days are placed until it is on again.
+Tomorrow's one promise
+Tonight and syncing
+Too few band readings in the hold: hold time only.
+Too few band readings while skipping (10 needed): jumps only.
+Top rung
+Tosses in each 10 minutes, counted by the phone
+Touch any minute to read every lane at it
+Touch or drag across the lanes to read every lane at one minute, or move 15 minutes at a time with the buttons.
+Traffic changes day to day: a link, not a cause.
+Trends, 30 days
+Try one of yours, then tap the one you took:
+Turn demo mode off
+Turn it on above: each clear stand-up shows here with its jump.
+Turn the screen off now
+Turning the switch on asks the phone's lock once, so you know it works before it guards anything.
+Type a tape measure once a week. The waist often moves when the scale stalls, which keeps a cut honest.
+Type results from a lab report, each with the range printed on it
+Type the calories
+Type the other time as HH:MM, like 06:30.
+Type the password twice to choose where the file goes.
+US air quality index: up to 50 good, up to 100 moderate, up to 150 poor for sensitive groups and above that poor for everyone.
+UV –
+Under 90 bpm now: not counted (the band's resting rate is not known yet today)
+Unit words
+Unlock
+Unlock the phone and touch its back to the tag: Air Live opens and starts the action. Bedtime starts the fall-asleep timer on Last night, where sleep sounds start too.
+Unlock with your fingerprint, face or the phone's PIN, pattern or password.
+Up to yesterday it is still below your usual.
+Up, up, down, down: one foot to each click.
+Usually lower than a test: few everyday efforts are flat out for 20 minutes.
+VERIFY.md
+Visual only: not HRV.
+Wait
+Waiting for a reading…
+Waiting for the band's first sync today.
+Waiting for the band…
+Waiting for the phone's lock
+Waiting for today's calories from the band.
+Waiting for your approval: open it to read the request and send it.
+Wake-ups need the band's stages; this night came without them.
+Walk
+Walk at your usual pace outdoors
+Wallpaper style
+Warm up for 10 to 15 minutes first. Then press Start and go at the hardest pace you can hold evenly for 30 minutes: running, riding or rowing.
+Water target, litres a day
+Way
+Wear both and link them: your band (Connect) and the strap.
+Wear the strap and keep it linked to compare.
+Wear your band tonight; your nights show here in the morning.
+Week and outdoors
+Week by hour map
+Week catch-up
+Weekly challenges
+Weeks completed
+What an app can read
+What came before and what ended them
+What caused them
+What changed, not why: a pattern to look at, not a cause.
+What each format holds
+What goes in
+What is covered
+What is covered, the key, the speed
+What leaves the phone: the bpm number (and beat gaps), to a device you let connect, only while this is on.
+What stands out
+What the sample holds
+What ticks each task
+What your best days had in common
+When a value changes its number counts up briefly; lines and rings follow quietly, colours change at once.
+When a value changes its number counts up, its line draws, its ring fills or its zone colour sweeps across. Nothing moves otherwise.
+When it locks
+When the live heart stopped
+Where to compare
+Which Health Connect types your band really writes over 7 days, and how dense they are: counts and gaps only, no values, nothing personal. Safe to paste into a bug report.
+Which way is better
+While it is on
+While it is on, Air Live keeps the band linked with the screen off. Its notification says so, with Stop.
+While linked, Air Live keeps both links with the screen off; its notification says so, with Stop.
+While on, every screen shows a Simulated banner. Nothing simulated is saved: not your heart history, not a lab test, and a recording made with it is discarded at Stop. It stops when you switch it off, let the band go or leave Air Live.
+While the alarm rings, its Stop becomes a squat count: do 10 squats with the phone in your hand or a pocket and it stops by itself. Counted by the rep counter on the phone's motion sensor.
+While the alarm rings, its Stop becomes a step count: walk 20 steps and it stops by itself. Counted by this phone's step detector.
+While the lights follow, Air Live keeps the band linked with the screen off; its notification says so, with Stop.
+Who may buzz, the coach and the log
+Who may read, and what
+Whole day
+Why a screen and not a broadcast: Android 12 and newer stop an app in the background from starting a recording's foreground service, and Android 14 gives no location to one started that way. So a command opens a see-through Air Live screen for a moment, which closes by itself. The automation app may send it while it is on screen itself or has Display over other apps.
+Why was Tuesday a bad day?
+Widgets, the quick settings tile, the wallpaper, the floating heart rate, notifications and the TV page on your Wi-Fi show numbers without the lock. Switch them off in Settings > Outside the app if they should not.
+Width
+With Approve each request on, a request not approved within 10 minutes is dropped, never sent.
+With an age set, the second heart gets zones from 220 − age and its lowest minute as resting.
+With it on: screen minutes beside your steps each day, and the hours with screen time and no steps.
+With the app's name, the payload's version and the day. A total the day does not have is left out, never sent as 0. Never minutes, places, notes or names.
+With the band: your peak in the climb and the 30 seconds after, and the drop in the minute after the top. The test runs on for that minute.
+Without the band: power only, no peak heart rate and no drop.
+Work
+Work out the file's SHA-256
+Worked out on this phone from the band's stages. Never used to set an alarm: a stage edge from the band can be minutes off.
+Worked out on this phone from your band's stages, heart rate and steps. Stages are the band's estimate.
+Worked out on this phone while Air Live is open. While the phone lies on a desk or sits in a bag, the rep counter pauses, the walk test keeps nothing, and the still alert waits for your band's steps.
+Worked out, a fixed rule: each start day from tomorrow tried, your usual week until it, no load from it to the event; the highest form on the day wins.
+Worked out: two running averages of your daily load (zone minutes × zone) and their difference.
+Working level
+Working out from your band's minutes…
+Working out patterns from your band's days…
+Working out the key from the password takes a few seconds.
+Working out this week's goals…
+Working out today's games from your band's minutes…
+Working out today's hours from your band's minutes…
+Working out your best days…
+Working out your best efforts from your band's minutes…
+Working out your cravings…
+Working out your load…
+Working out your meal clock…
+Working out your nights…
+Working out your prices from the band's calories…
+Working out your training minutes…
+Working out your usual from your band's minutes…
+Working out your week by hour…
+Working your days out…
+Working your walks and runs out…
+Working your walks out…
+Works with bulbs that have local control: WiZ, Yeelight (switch on LAN control in its app) and Govee (switch on LAN control in Govee Home). Bulbs are bought by you; the app side is free.
+Written by AI
+Yesterday's line shows once your band's minutes for yesterday are on this phone.
+Yesterday's totals, signed, once a day, to a Home Assistant, MQTT broker or web address you run. The first send waits for your yes on the exact payload.
+You have a button with that name.
+You have an item with that name.
+You need a step about 30 cm high and a chair next to it. The phone clicks 96 times a minute (media volume): step up with one foot, then the other, then down, down, one foot to each click.
+Your angles show here month by month after your first measure.
+Your band has no heart readings on this day.
+Your band shared this night without its stages; sleep cycles need them.
+Your band's average heart rate in the minute after stepping.
+Your band's average heart rate while the app was in front, and its highest.
+Your band's night for these hours is not in yet: the stages show once it is.
+Your band's records reach Air Live when Google Health syncs them into Health Connect. Opening Google Health usually starts a sync.
+Your band's stages
+Your band's workouts today, or type the minutes:
+Your breathing
+Your calendar's busy times are read once Air Live has run a minute.
+Your day
+Your first check-up day is the starting line: the comparison shows from the second one.
+Your first try: the next ones compare with it.
+Your grids
+Your heart rate and how close you are stay hidden until the minute is up.
+Your heart with each breath
+Your history
+Your kept days and the band's heart rate by the minute, for other health tools.
+Your last angle on each side, the phone as an angle gauge (good to about 1 degree); the gap is left minus right. Tap a movement for its months.
+Your last recording as a CSV file (time, heart rate, beat gaps, place) and a list of what the band offers over Bluetooth. It leaves the phone only where you send it.
+Your last taps
+Your minimum day
+Your need already matches it.
+Your note
+Your note, not band data: it stays on this phone and shows on the graph and in the readout as yours.
+Your notes
+Your numbers by month of the year
+Your numbers in it
+Your own days after each event against your usual before it. A pattern, not a cause.
+Your own numbers
+Your own server
+Your own, e.g. a stretch
+Your readings over the room
+Your results show here after your first kept run.
+Your results show here after your first try.
+Your run
+Your secret, shown this once
+Your server
+Your server's check
+Your sessions show here after the first one.
+Your sessions show here, each with how many walks came back.
+Your sleep is on the new clock when you land: keep the same hours there.
+Your overnight low comes from 5 minutes of beats before the window, or your band's resting heart rate.
+Your taps.
+Your territory
+Your threshold heart rate: the band's average over minutes 10 to 30.
+Your usual (the ghost)
+Your usual active minutes
+Your usual shows after 3 days with stand-ups in the last 14.
+Your usual shows after 3 runs.
+Your usual shows after 3 tries.
+Your usual shows from your 4th try.
+Your views
+Your week so far against your usual week
+Your words, kept on this phone. A dot marks this day on every chart; never part of an AI insights request.
+Your zones use 220 − your age until a real maximum is found.
+Zone 4
+Zone 5
+Zone capture map
+Zones from
+air –
+awake
+bpm the next second
+bpm this second
+bpm · the minute just ended
+dark
+deep
+hr
+kg, for example 70.5
+light
+linked, and no heart rate packet came.
+linked, and the band lists no heart rate service.
+linked, and the heart rate packets stopped.
+no heart rate then
+none of the newest outside its report's range
+now
+rain –
+signer.txt
+so far
+steps a minute
+the band shows up nearby without its heart rate service.

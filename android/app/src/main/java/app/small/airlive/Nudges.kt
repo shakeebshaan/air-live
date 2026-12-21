@@ -36,15 +36,15 @@ import java.time.ZoneId
  */
 
 /**
- * L2's hook. The still alert asks the band to buzz too; in this build nothing does (the band buzz comes with its own
- * switch and safety checks later). The phone's own buzz always carries the alert.
+ * L2's hook. The still alert asks the band to buzz too (BandBuzzer, off by default, with its own switch and safety
+ * rules). The phone's own buzz always carries the alert.
  */
 interface BandBuzz {
-    fun buzz(): Boolean
+    fun buzz(ctx: Context): Boolean
 }
 
 object NoBandBuzz : BandBuzz {
-    override fun buzz() = false
+    override fun buzz(ctx: Context) = false
 }
 
 /** The phone's vibration for each alert: each has its own feel, so it can be told apart in a pocket. */
@@ -63,10 +63,20 @@ object Buzz {
     val NUDGE = longArrayOf(0, 140, 100, 140)
 
     fun play(ctx: Context, pattern: LongArray) {
-        val v: Vibrator = if (Build.VERSION.SDK_INT >= 31) (ctx.getSystemService(Context.VIBRATOR_MANAGER_SERVICE) as VibratorManager).defaultVibrator
-        else @Suppress("DEPRECATION") (ctx.getSystemService(Context.VIBRATOR_SERVICE) as Vibrator)
-        try { v.vibrate(VibrationEffect.createWaveform(pattern, -1)) } catch (_: Exception) {}
+        try { vibrator(ctx).vibrate(VibrationEffect.createWaveform(pattern, -1)) } catch (_: Exception) {}
     }
+
+    /** 4.2 G18: a pattern with its own strengths where the phone can set them (else the plain on / off pattern). */
+    fun play(ctx: Context, pattern: LongArray, amps: IntArray?) {
+        try {
+            val v = vibrator(ctx)
+            if (amps != null && amps.size == pattern.size && v.hasAmplitudeControl()) v.vibrate(VibrationEffect.createWaveform(pattern, amps, -1))
+            else v.vibrate(VibrationEffect.createWaveform(pattern, -1))
+        } catch (_: Exception) {}
+    }
+
+    fun vibrator(ctx: Context): Vibrator = if (Build.VERSION.SDK_INT >= 31) (ctx.getSystemService(Context.VIBRATOR_MANAGER_SERVICE) as VibratorManager).defaultVibrator
+        else @Suppress("DEPRECATION") (ctx.getSystemService(Context.VIBRATOR_SERVICE) as Vibrator)
 }
 
 /** What the nudges keep in the app's private storage (settings in preferences, logs as small CSV files). */
@@ -105,6 +115,13 @@ class NudgeStore(private val ctx: Context) {
     var lastStillAlert: Long
         get() = prefs.getLong("lastStillAlert", 0)
         set(v) = prefs.edit().putLong("lastStillAlert", v).apply()
+    /** 5.1.3: the last still check's "look again at" ([stillNextAt]) and the stretch it was for ([stillNextFor], its start). */
+    var stillNextAt: Long
+        get() = prefs.getLong("stillNextAt", 0)
+        set(v) = prefs.edit().putLong("stillNextAt", v).apply()
+    var stillNextFor: Long
+        get() = prefs.getLong("stillNextFor", 0)
+        set(v) = prefs.edit().putLong("stillNextFor", v).apply()
     /** The band's Health Connect source (saved by the app on each read), for the background step check. */
     var bandSource: String?
         get() = prefs.getString("bandSource", null)
@@ -117,11 +134,11 @@ class NudgeStore(private val ctx: Context) {
 
     @Synchronized
     fun append(name: String, line: String) {
-        try { f(name).appendText(line + "\n") } catch (_: Exception) {}
+        try { f(name).zAppend(line + "\n") } catch (_: Exception) {}
     }
 
     @Synchronized
-    fun lines(name: String): List<String> = try { f(name).takeIf { it.exists() }?.readLines().orEmpty() } catch (_: Exception) { emptyList() }
+    fun lines(name: String): List<String> = try { f(name).takeIf { it.exists() }?.zLines().orEmpty() } catch (_: Exception) { emptyList() }
 
     fun runs() = lines("circuits.csv").mapNotNull(CircuitRun::parse)
     fun nudged() = lines("nudged.csv").mapNotNull(Nudged::parse)
@@ -146,8 +163,8 @@ object Nudges {
     const val OPEN_PHONE = "app.small.airlive.PHONE"
     const val OPEN_MAP = "app.small.airlive.MAP"
 
-    /** L2: the band's buzz (nothing in this build). */
-    var band: BandBuzz = NoBandBuzz
+    /** L2: the band's buzz (off until switched on under Move reminder). */
+    var band: BandBuzz = BandBuzzer
 
     /** Each kind on its own channel, so the wearer (or an app that forwards notifications) can treat it apart. */
     fun channels(ctx: Context) {
@@ -180,13 +197,16 @@ object Nudges {
         (Build.VERSION.SDK_INT < 33 || ctx.checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) == PackageManager.PERMISSION_GRANTED)
 
     private fun activity(ctx: Context, code: Int, action: String) = PendingIntent.getActivity(
-        ctx, code, Intent(ctx, MainActivity::class.java).setAction(action).addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_NEW_TASK), PendingIntent.FLAG_IMMUTABLE,
+        ctx, code, OutGate.mark(ctx, Intent(ctx, MainActivity::class.java).setAction(action).addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_NEW_TASK)), PendingIntent.FLAG_IMMUTABLE,
     )
 
     @SuppressLint("MissingPermission") // canPost() checks it
     private fun post(ctx: Context, id: Int, b: NotificationCompat.Builder) {
         if (!canPost(ctx)) return
-        try { NotificationManagerCompat.from(ctx).notify(id, b.build()) } catch (_: SecurityException) {}
+        // 4.5 U10: one notification a day (heart alerts pass: OneADay exempts their channel)
+        val n = b.build()
+        if (OneADay.held(ctx, n.channelId) || Demo.holds(n.channelId)) return // 4.14 W5: held back in demo mode
+        try { NotificationManagerCompat.from(ctx).notify(id, n) } catch (_: SecurityException) {}
     }
 
     /** L1: the still alert: its own channel, buzz and sound; Snooze 15 min and Start circuit. */
@@ -201,12 +221,16 @@ object Nudges {
                 .setVibrate(Buzz.STILL).setContentIntent(activity(ctx, 12, OPEN_BURN))
                 .addAction(0, "Snooze 15 min", snooze).addAction(0, "Start circuit", activity(ctx, 13, OPEN_CIRCUIT)),
         )
-        band.buzz()
+        try { band.buzz(ctx.applicationContext) } catch (_: Exception) {}
     }
 
     fun cancelStill(ctx: Context) = try { NotificationManagerCompat.from(ctx).cancel(ID_STILL) } catch (_: Exception) {}
 
-    /** A8: a heart alert (only while the band's live link runs: Air Live open or recording). */
+    /**
+     * A8: a heart alert (only while the band's live link runs: Air Live open or recording). Round 7 C-164: its only buzz is
+     * the heart channel's own vibration ([channels]), so Do Not Disturb silences the buzz with the sound; nothing vibrates
+     * the phone directly for it.
+     */
     fun heartAlert(ctx: Context, title: String, text: String) {
         channels(ctx)
         post(
@@ -258,8 +282,11 @@ object Nudges {
         if (!cfg.on) return null
         val last = Doings.load(ctx).lastOrNull() ?: return null
         if (last.what != Doing.STILL) return null
-        val start = maxOf(last.t, st.stillRestart, st.lastStillAlert)
-        return maxOf(start + cfg.minutes * 60_000L, cfg.snoozeUntil, now + 60_000L)
+        val since = maxOf(last.t, st.stillRestart)
+        val start = maxOf(since, st.lastStillAlert)
+        // 5.1.3: a held-back check's own "look again" for this stretch (not every minute)
+        val held = st.stillNextAt.takeIf { it > 0 && st.stillNextFor == since }
+        return StillMath.nextCheck(start, cfg.minutes, cfg.snoozeUntil, held, now)
     }
 
     /** L3: the top of the next hour inside [fromH, toH). */
@@ -287,6 +314,7 @@ object Nudges {
 class NudgeReceiver : BroadcastReceiver() {
     override fun onReceive(c: Context, i: Intent) {
         val ctx = c.applicationContext
+        Pwr.ran(ctx, PwrPart.RCV_NUDGE, 0)
         DndLog.sample(ctx) // 4.0 E13: Do Not Disturb noted with the app closed too
         when (i.action) {
             Nudges.SNOOZE -> {
@@ -302,6 +330,7 @@ class NudgeReceiver : BroadcastReceiver() {
                 CoroutineScope(Dispatchers.IO).launch {
                     try {
                         withTimeoutOrNull(8_000) { check(ctx) }
+                        BandBuzzer.awaitIdle(40_000) // a band buzz started by the alert finishes (or hands the channel back) first
                     } catch (_: Exception) {
                     } finally {
                         Nudges.arm(ctx)
@@ -330,8 +359,12 @@ class NudgeReceiver : BroadcastReceiver() {
             val since = maxOf(last.t, st.stillRestart)
             val phone = PhoneSteps.since(Engine.loadCounter(ctx), since)?.steps
             val band = st.bandSource?.let { src -> HealthReader(ctx).bandStepsInBackground(src, since, now) }
+            Out.ensure(ctx) // 4.4 C18: the still alert reads the phone-on-a-desk state from the outside prefs
             val d = StillMath.decide(cfg, now, minOfDay, since, last.what, phone, band, recording, circuit, dnd, false, st.lastStillAlert)
             if (d.restart) st.stillRestart = now
+            // 5.1.3: when to look again, for this stretch (the alarm used to come back every minute while held back)
+            st.stillNextFor = if (d.restart) now else since
+            st.stillNextAt = d.nextAt ?: 0L
             if (d.alert) {
                 st.lastStillAlert = now
                 st.append("nudged.csv", Nudged(now, "still").line())
@@ -375,8 +408,24 @@ class BootReceiver : BroadcastReceiver() {
         val ctx = c.applicationContext
         if (i.action != Intent.ACTION_BOOT_COMPLETED && i.action != Intent.ACTION_MY_PACKAGE_REPLACED) return
         DndLog.sample(ctx)
+        // 5.1.2: the 15-minute check comes back (and starts after an update); the first reading of the new boot is kept
+        if (i.action == Intent.ACTION_BOOT_COMPLETED) { RecLogFile.add(ctx, RecEv.BOOT); Pwr.boot(ctx) }
+        RecCheckJob.schedule(ctx)
         if (Doings.allowed(ctx) && Doings.playServices(ctx)) Doings.start(ctx) {}
         Nudges.arm(ctx)
         Trails.onBoot(ctx)
+        // round 4 C-100: Play services drops the still-fix request at a restart: armed again unless the phone was on the move
+        if (StayMath.rearmAtBoot(Doings.load(ctx).lastOrNull(), System.currentTimeMillis())) StayFix.arm(ctx)
+        // 5.2 B4 (E11): Android drops the Wi-Fi network callback at a restart (the 15-minute job is kept)
+        WifiLog.arm(ctx)
+        // 5.1 A1: the one-time switch-on also after an update with Air Live not opened since
+        StayFix.migrate(ctx)
+        // 4.3 H10 / H13 / H15: the briefs, the bedtime reminder and an armed wake window come back after a restart
+        Out.ensure(ctx)
+        PingDroid.armDaily(ctx, Out.state.prefs, null)
+        Out.state.ping.wake?.let { w -> if (w.endAt > System.currentTimeMillis()) PingDroid.armWake(ctx, w.startAt, w.endAt) }
+        val pr = goAsync()
+        val who = if (i.action == Intent.ACTION_BOOT_COMPLETED) "boot" else "update"
+        Thread { try { RecCheck.run(ctx, who) } catch (_: Exception) {} finally { try { pr.finish() } catch (_: Exception) {} } }.start()
     }
 }

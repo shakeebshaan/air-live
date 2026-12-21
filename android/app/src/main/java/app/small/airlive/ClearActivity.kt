@@ -8,6 +8,7 @@ import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
@@ -30,6 +31,7 @@ import androidx.compose.material.icons.rounded.Explore
 import androidx.compose.material.icons.rounded.FitnessCenter
 import androidx.compose.material.icons.rounded.Info
 import androidx.compose.material.icons.rounded.LocalFireDepartment
+import androidx.compose.material.icons.rounded.Speed
 import androidx.compose.material.icons.rounded.Map
 import androidx.compose.material.icons.rounded.MonitorWeight
 import androidx.compose.material.icons.rounded.Navigation
@@ -94,13 +96,14 @@ import kotlin.math.sqrt
 val ACTIVITY_IDS = setOf("steps", "move", "circuit", "circuit-run", "workouts", "record", "places", "calories", "eating", "weight", "sensors")
 
 /** The app's step goal (InsIn.goal) when the day's forecast has not been worked out yet. */
-private const val STEP_GOAL = 10_000
 
 private val zone: ZoneId get() = ZoneId.systemDefault()
 private fun hm(ms: Long): String = Fmt.clock(Instant.ofEpochMilli(ms).atZone(zone).toLocalTime())
 private fun hm(t: Instant): String = hm(t.toEpochMilli())
-private fun dateOf(ms: Long): LocalDate = Instant.ofEpochMilli(ms).atZone(zone).toLocalDate()
-private fun startOf(d: LocalDate): Long = d.atStartOfDay(zone).toInstant().toEpochMilli()
+// 5.2 V10 (B12): every date on these screens is the day you lived (DayClock: midnight unless the day ends later), as the
+// fat-loss day, the circuits and the move tiles count it; with midnight set these are the calendar day's, as before
+private fun dateOf(ms: Long): LocalDate = DayClock.dayOfMs(ms, zone)
+private fun startOf(d: LocalDate): Long = DayClock.startMs(d, zone)
 private fun cap(s: String) = s.replaceFirstChar { it.uppercase() }
 private fun wrapMin(m: Int) = ((m % 1440) + 1440) % 1440
 private const val EN = '–'
@@ -128,8 +131,8 @@ private fun miss(s: UiState, vararg p: Perm): Perm? = p.firstOrNull { PermLogic.
 private fun workoutName(w: Workout) = w.title?.takeIf { it.isNotBlank() } ?: cap(w.type.lowercase().replace('_', ' '))
 
 /** Ticks every 6 hours on a day chart of [n] slots with [perHour] slots an hour. */
-private fun hourTicks(n: Int, perHour: Int): List<Pair<Int, String>> =
-    listOf(0, 6, 12, 18).map { it * perHour }.filter { it < n }.map { it to Fmt.clock(it / perHour * 60) }
+private fun hourTicks(n: Int, perHour: Int, fromMin: Int = 0): List<Pair<Int, String>> =
+    listOf(0, 6, 12, 18).map { it * perHour }.filter { it < n }.map { it to Fmt.clock(fromMin + it / perHour * 60) }
 
 /** Ticks for a list of dates (passing today from the clock, not the real one). */
 private fun dateTicks(dates: List<LocalDate>, today: LocalDate) = dayTicks(dates, today)
@@ -163,6 +166,17 @@ private fun Stats(items: List<Pair<String, String>>) {
         }
     }
 }
+
+/** Round 6 P-104: the band's climb, named by its source (Record a route names GPS height or the barometer). */
+internal const val CLIMB_BAND = "Climbed, your band's floors"
+
+/**
+ * Round 6 P-104: when a GPS route climbed more than the band's floors counted all day ([band] m), the reason, so the whole
+ * day never seems to climb less than one part of it; null otherwise (a barometer climb, or no band number).
+ */
+internal fun gpsWander(route: Double?, approx: Boolean, band: Double?): String? =
+    if (route == null || band == null || !approx || route <= band) null
+    else "GPS heights wander, so a route's climb reads high: your band's floors counted ${Fmt.num(band)} m for the whole day."
 
 /** A row with − value + (minutes, hours, reps). */
 @Composable
@@ -221,10 +235,13 @@ private fun Gap(h: Int = 12) = Spacer(Modifier.height(h.dp))
 
 @Composable
 fun ActivityTab(s: UiState) {
-    val today = LocalDate.now(LocalClock.current)
+    // 5.0: REDLINE's Activity is the lap board (RedlineActivity.kt); these cards stay one row away
+    if (LookNow.redline) { RlActivityTab(s); return }
+    val today = DayClock.today(LocalClock.current)
     val d = s.day
-    val fc = s.insight?.forecast?.takeIf { !s.past }
-    val steps = d?.steps
+    val fc = StepsNow.forecastOf(s, heartToday(s), LocalClock.current.zone) // round 6 C-129: the one forecast
+    // 5.1.2 A: the band's steps, then the phone's after the band's newest sync
+    val steps = StepsNow.steps(s, heartToday(s), LocalClock.current.zone) // 6.0 C-56: the one steps number
     val head = when {
         steps == null -> "No steps from your band yet"
         fc != null && fc.projected > steps -> "${Fmt.count(steps)} steps, on pace for ${Fmt.count(fc.projected)}"
@@ -235,9 +252,16 @@ fun ActivityTab(s: UiState) {
         d?.distanceM?.let { Fmt.dist(it) },
         d?.totalKcal?.let { Fmt.kcal(it) + " burned" },
     ).joinToString(" · ")
-    TabScreen(2, s, head, sub) {
+    TabScreen(2, s, head, sub) { ActivityCards(s) }
+}
+
+/** The Activity tab's cards (also REDLINE's "All Activity cards" screen). */
+@Composable
+internal fun ColumnScope.ActivityCards(s: UiState) {
         GroupLabel("Today", first = true)
         StepsCard(s)
+        // 5.1.2 C: Auto record near the top (its state, today's routes and trail, why it did not record)
+        if (!s.past && !LookNow.redline) AutoRecordBlock(s)
         if (!s.past) MoveCard(s)
         CircuitCard(s)
         CaloriesCard(s)
@@ -252,15 +276,17 @@ fun ActivityTab(s: UiState) {
             GroupLabel("Phone sensors")
             SensorsCard(s)
         }
-    }
 }
 
 @Composable
 private fun StepsCard(s: UiState) {
     val nav = LocalNav.current
     val d = s.day
-    val goal = s.insight?.forecast?.goal ?: STEP_GOAL
-    val steps = d?.steps
+    val goal = s.insight?.forecast?.goal ?: stepGoal(s)
+    // 5.1.2 A: the band's steps, then the phone's after the band's newest sync (labelled)
+    val merged = s.phoneDays[heartToday(s)]
+    val steps = StepsNow.steps(s, heartToday(s), LocalClock.current.zone) // 6.0 C-56: the one steps number
+    val phone = merged?.let { ArWords.phone(it, java.time.ZoneId.systemDefault()) }
     val p = miss(s, Perm.HEALTH)
     val st = when {
         p != null -> CardState.Needs(p)
@@ -269,10 +295,12 @@ private fun StepsCard(s: UiState) {
         steps == null -> CardState.Empty("Fills in when your band syncs today's steps to Health Connect.")
         else -> CardState.Normal
     }
+    // 4.6 W2: a tagged day pauses the goal
+    val pause = DayTags.goalPause(heartToday(s), s.out.tags.tags)
     SummaryCard(
         Icons.AutoMirrored.Rounded.DirectionsWalk, "Steps", steps?.let { Fmt.count(it) }, "steps",
-        line = listOfNotNull("of ${Fmt.count(goal)}", d?.distanceM?.let { Fmt.dist(it) }).joinToString(" · "),
-        progress = steps?.let { it.toFloat() / goal }, progressDone = (steps ?: 0) >= goal,
+        line = listOfNotNull(pause ?: "of ${Fmt.count(goal)}", phone ?: d?.distanceM?.let { Fmt.dist(it) }).joinToString(" · "),
+        progress = if (pause != null) null else steps?.let { it.toFloat() / goal }, progressDone = pause == null && (steps ?: 0) >= goal,
         state = st, onClick = { nav.open("steps") },
     )
 }
@@ -300,7 +328,8 @@ private fun MoveCard(s: UiState) {
     }
     SummaryCard(
         Icons.Rounded.Timer, "Move reminder", v, u, status = status,
-        line = listOfNotNull(n?.quiet?.let { "Quiet: ${it.why}" } ?: "Alert after ${c.minutes} min", tiles?.let { "${it.lit} of ${it.tiles.size} hours moved" }).joinToString(" · "),
+        // 6.0 C-86 / P-57: the one hours-moved number (HoursMoved), so far, as MOVE shows it
+        line = listOfNotNull(n?.quiet?.let { "Quiet: ${it.why}" } ?: "Alert after ${c.minutes} min", tiles?.let { t -> val ck = LocalClock.current; val d = DayClock.today(ck); HoursMoved.of(t.tiles, HoursMoved.nowMin(ck), HoursMoved.asleepHours(d, ck.zone, t.tiles.map { it.hour }, HoursMoved.sleepsOf(s, d, ck.zone)), c)?.let { "${it.count()} hours moved so far" } }).joinToString(" · "),
         action = if (!c.on) CardAction("Turn on") { a.burn(BurnCmd.SetStill(c.copy(on = true))) } else null,
         state = st, onClick = { nav.open("move") },
     )
@@ -310,7 +339,7 @@ private fun MoveCard(s: UiState) {
 private fun CircuitCard(s: UiState) {
     val nav = LocalNav.current
     val a = LocalActs.current
-    val today = LocalDate.now(LocalClock.current)
+    val today = DayClock.today(LocalClock.current)
     val b = s.burn
     val date = s.hist.past?.date ?: today
     val runs = b.runs.filter { dateOf(it.start) == date }
@@ -357,12 +386,12 @@ private fun workoutList(s: UiState): List<Workout> = s.insight?.workouts?.items?
 @Composable
 private fun WorkoutsCard(s: UiState) {
     val nav = LocalNav.current
-    val today = LocalDate.now(LocalClock.current)
+    val today = DayClock.today(LocalClock.current)
     val now = LocalClock.current.millis()
     val ref = s.hist.past?.date ?: today
     val monday = ref.with(TemporalAdjusters.previousOrSame(DayOfWeek.MONDAY))
     val all = workoutList(s)
-    val week = all.filter { val d = it.start.atZone(zone).toLocalDate(); !d.isBefore(monday) && !d.isAfter(ref) }
+    val week = all.filter { val d = dateOf(it.start.toEpochMilli()); !d.isBefore(monday) && !d.isAfter(ref) }
     val min = week.sumOf { Duration.between(it.start, it.end).toMinutes() }.toInt()
     val rec = s.insight?.recover?.let { r -> if (r.until.toEpochMilli() > now) "recovering until ${whenWord(r.until.toEpochMilli(), today)}" else "recovered" }
     val p = miss(s, Perm.HEALTH)
@@ -382,7 +411,7 @@ private fun WorkoutsCard(s: UiState) {
 private fun RecordCard(s: UiState) {
     val nav = LocalNav.current
     val a = LocalActs.current
-    val today = LocalDate.now(LocalClock.current)
+    val today = DayClock.today(LocalClock.current)
     val p = miss(s, Perm.LOCATION)
     val past = s.hist.past?.date
     if (p != null) {
@@ -420,7 +449,7 @@ private fun RecordCard(s: UiState) {
 private fun TrailCard(s: UiState) {
     val nav = LocalNav.current
     val a = LocalActs.current
-    val today = LocalDate.now(LocalClock.current)
+    val today = DayClock.today(LocalClock.current)
     val now = LocalClock.current.millis()
     val t = s.trail
     val date = s.hist.past?.date ?: today
@@ -464,7 +493,7 @@ private fun EatingCard(s: UiState) {
     when {
         since != null -> {
             val (v, u) = durValue(((now - since) / 60_000).toInt(), "fasted")
-            SummaryCard(Icons.Rounded.Restaurant, "Eating and fasting", v, u, line = "since ${whenWord(since, LocalDate.now(LocalClock.current))} · $window", onClick = { nav.open("eating") })
+            SummaryCard(Icons.Rounded.Restaurant, "Eating and fasting", v, u, line = "since ${whenWord(since, DayClock.today(LocalClock.current))} · $window", onClick = { nav.open("eating") })
         }
         open != null -> {
             val (v, u) = durValue(((now - open.first) / 60_000).toInt(), "eating")
@@ -497,6 +526,8 @@ private fun WeightCard(s: UiState) {
         line = rate?.let { "${Fmt.change(it, 1, "kg")} a week" } ?: "${weighs.size} weigh-in" + (if (weighs.size == 1) "" else "s") + if (weighs.size < 3) "; the trend starts after 3" else "",
         spark = w?.trend?.takeLast(14)?.map { it.second }?.takeIf { past == null },
         source = if (rate != null) "Worked out on this phone" else null,
+        // 5.2 B7 (W6): the trend rests on the weigh-ins (Solid from 3, when it starts)
+        basis = Bases.at("weight", maxOf(weighs.size, if (latest != null) 1 else 0)),
         state = st, onClick = { nav.open("weight") },
     )
 }
@@ -528,7 +559,7 @@ fun ActivityDetail(id: String, s: UiState) = when (id) {
     "circuit-run" -> CircuitRunScreen(s)
     "workouts" -> WorkoutsScreen(s)
     "record" -> RecordScreen(s)
-    "places" -> PlacesScreen(s)
+    "places" -> TrailsScreen(s)
     "calories" -> CaloriesScreen(s)
     "eating" -> EatingScreen(s)
     "weight" -> WeightScreen(s)
@@ -542,6 +573,7 @@ fun ActivityDetail(id: String, s: UiState) = when (id) {
 private fun StepsScreen(s: UiState) {
     val nav = LocalNav.current
     NumberDetail("steps", s, "Steps", above = { StepsAbove(s) }, below = {
+        // round 7 P-119: the catch-up row moved up, under the top chart (StepsAbove)
         RowGroup { ListRow("Calories burned", "What the band counts you burned, by day", Icons.Rounded.LocalFireDepartment, chevron = true) { nav.open("calories") } }
     })
 }
@@ -549,48 +581,72 @@ private fun StepsScreen(s: UiState) {
 @Composable
 private fun StepsAbove(s: UiState) {
     val clock = LocalClock.current
-    val today = LocalDate.now(clock)
+    val today = DayClock.today(clock) // 5.2 V10 (B11): the day you lived
     val now = clock.millis()
-    val d = s.day
-    val ins = s.insight
-    val fc = ins?.forecast?.takeIf { !s.past }
-    val goal = ins?.forecast?.goal ?: STEP_GOAL
-    val steps = d?.steps
     val date = s.hist.past?.date ?: today
+    // 6.0 C-53 (a): the day read for the date on screen (HcFresh), never yesterday's undated day before today's first read
+    val d = HcFresh.day(s, date, clock.zone)
+    val ins = s.insight
+    val goal = ins?.forecast?.goal ?: stepGoal(s)
+    // 6.0 row 2 (C-56): the one steps number the Today board shows (StepsNow.steps: band, then the phone after its sync)
+    val steps = StepsNow.steps(s, date, clock.zone)
+    val added = StepsNow.phoneAdded(steps, d?.steps)
+    // 6.0 C-56: the forecast starts from that same number (MOVE's), so "so far" and "on pace" never disagree with the hero
+    val fc = StepsNow.forecastOf(s, date, clock.zone, goal) // round 6 C-129: the one forecast, its walk minutes against this goal
     val c = air
     Section(if (s.past) Fmt.date(date, today) else "Today") {
         val p = miss(s, Perm.HEALTH)
         if (p != null) { NeedsBlock(p); return@Section }
         if (d == null || steps == null) { EmptyBlock("Fills in when your band syncs today's steps to Health Connect."); return@Section }
         ValueUnit(Fmt.count(steps), "steps")
+        if (added > 0) Note("Band ${Fmt.count(d.steps ?: 0)} + phone ${Fmt.count(added)} after the band's last sync")
         Gap(8)
-        ProgressBar(steps.toFloat() / goal, steps >= goal)
-        Gap(4)
-        Note(if (steps >= goal) "Goal of ${Fmt.count(goal)} reached" else "${Fmt.count(goal - steps)} to go to ${Fmt.count(goal)}")
+        // 4.6 W2: a tagged day pauses the goal
+        val pause = DayTags.goalPause(date, s.out.tags.tags)
+        if (pause != null) Note("$pause. The day is kept, but not counted against your goal of ${Fmt.count(goal)}.")
+        else {
+            ProgressBar(steps.toFloat() / goal, steps >= goal, GROW_STEPS)
+            Gap(4)
+            Note(if (steps >= goal) "Goal of ${Fmt.count(goal)} reached" else "${Fmt.count(goal - steps)} to go to ${Fmt.count(goal)}")
+        }
         Gap(16)
         Stats(listOfNotNull(
             d.distanceM?.let { "Distance" to Fmt.dist(it) },
             d.floors?.let { "Floors" to Fmt.num(it) },
-            d.elevationM?.let { "Climbed" to "${Fmt.num(it)} m" },
-            d.exerciseMin?.let { "Active time" to Fmt.dur(it) },
+            d.elevationM?.let { CLIMB_BAND to "${Fmt.num(it)} m" }, // round 6 P-104: the source named
+            d.exerciseMin?.let { "Band active time" to Fmt.dur(it) }, // 6.0 P-28: the band's own count, not Active minutes
             d.cadencePeak?.let { "Fastest steps" to "$it a minute" },
         ))
         if (fc != null) {
             Gap(16)
             val reach = fc.projected >= goal
             ToneLine(
-                if (reach) "On pace for ${Fmt.count(fc.projected)} by the end of the day"
+                if (reach || pause != null) "On pace for ${Fmt.count(fc.projected)} by the end of the day"
                 else "On pace for ${Fmt.count(fc.projected)}; about ${fc.walkMin} min of walking reaches ${Fmt.count(goal)}",
-                if (reach) Tone.GOOD else Tone.WATCH,
+                if (pause != null) null else if (reach) Tone.GOOD else Tone.WATCH,
             )
             Gap()
             var sel by remember { mutableStateOf<Int?>(null) }
+            // round 4 P-54: the line reads the same 10-minute blocks as the bars below and MOVE's "goal passed" (StepsNow.byHour)
+            // round 5 P-75: "by HH:00" is drawn AT HH:00 (point 0 = the day's start, 0 steps), never under the hour before it;
+            // and the line ends on the hero's number (StepsNow: the phone's steps after the band's sync included)
+            // round 6 P-102: with the band's 10-minute blocks the line runs by 10 minutes, so its newest point is now (the block
+            // now is in), never the end of the hour; the usual day's hours drawn straight between them
+            val from10 = DayClock.padOff(date, clock.zone) / BandHistory.BIN_MIN
+            val blocks = d?.stepBins.orEmpty().drop(from10)
+            val per = 60 / BandHistory.BIN_MIN // round 7 C-173: the hourly fallback runs by 10 minutes too, its newest point at now
+            val startMin = if (blocks.isNotEmpty()) from10 * BandHistory.BIN_MIN else fc.fromH * 60
+            val soFar = if (blocks.isNotEmpty()) StepsNow.line10(blocks, blocks.size - 1, steps)
+                else StepsNow.lineNow(StepsNow.byHour(d?.stepBins.orEmpty(), fc.actual.size, fc.actual), fc.fromH,
+                    ((now - date.atStartOfDay(clock.zone).toInstant().toEpochMilli()) / 60_000L).toInt(), steps)
+            val usualLine = StepsNow.spread(listOf(0.0) + (0 until 24).map { fc.proj.getOrNull(fc.fromH + it)?.toDouble() ?: 0.0 }, per)
             AirChart(
                 ChartData(
-                    ChartKind.LINE, (0 until 24).map { fc.actual.getOrNull(it)?.toDouble() }, (0 until 24).map { "By ${Fmt.clock((it + 1) * 60)}" },
-                    hourTicks(24, 1), "steps so far", { Fmt.count(it) },
+                    // 5.2 V10 (B11): the day's 24 hours from its end hour (the forecast's hours count from the date's midnight)
+                    ChartKind.LINE, soFar, (0..24 * per).map { "By ${Fmt.clock((startMin + it * 60 / per) % (24 * 60))}" },
+                    hourTicks(24 * per + 1, per, startMin), "steps so far", { Fmt.count(it) },
                     "Steps so far by the hour against your usual day; on pace for ${Fmt.count(fc.projected)}.",
-                    prev = fc.proj.map { it.toDouble() }, goal = goal.toDouble(), goalLabel = "Goal",
+                    prev = usualLine, goal = goal.toDouble(), goalLabel = "Goal",
                 ),
                 sel, { sel = it },
             )
@@ -603,17 +659,28 @@ private fun StepsAbove(s: UiState) {
             ))
         }
     }
+    // round 7 P-119: X11 to X13 (race your usual day, pace lines, the catch-up plan) right under the top chart, where its
+    // ghost line ("Your usual day") is drawn, never at the foot of the page under Calories burned
+    if (!s.past) {
+        val nav = LocalNav.current
+        Gap(8)
+        RowGroup { ListRow(RlCatch.PACE_TITLE, RlCatch.PACE_SUB, Icons.Rounded.Speed, chevron = true) { nav.open(X414b.ROUTE + "catch") } }
+    }
     Section("Steps every 10 minutes") {
-        val bins = d?.stepBins.orEmpty()
+        // 5.2 V10 (B12): the day you lived, from its end hour (the blocks count from that day's midnight, so the day's start is
+        // block padOff / 10 and a block still reads as its clock time); midnight set = the blocks from 00:00 as before
+        val from = DayClock.padOff(date, zone) / BandHistory.BIN_MIN
+        val bins = d?.stepBins.orEmpty().drop(from)
         if (bins.isEmpty()) { EmptyBlock("Fills in when the band syncs today's steps."); return@Section }
         val n = 24 * 60 / BandHistory.BIN_MIN
         val top = bins.indices.maxByOrNull { bins[it] }?.takeIf { bins[it] > 0 }
+        fun at(i: Int) = Fmt.clock((from + i) * BandHistory.BIN_MIN)
         var sel by remember { mutableStateOf<Int?>(null) }
         AirChart(
             ChartData(
-                ChartKind.BARS, (0 until n).map { bins.getOrNull(it)?.toDouble() }, (0 until n).map { "${Fmt.clock(it * 10)}$EN${Fmt.clock(it * 10 + 10)}" },
-                hourTicks(n, 60 / BandHistory.BIN_MIN), "steps", { Fmt.count(it) },
-                "Steps every 10 minutes" + (top?.let { ", most from ${Fmt.clock(it * 10)}: ${Fmt.count(bins[it])}" } ?: "") + ".",
+                ChartKind.BARS, (0 until n).map { bins.getOrNull(it)?.toDouble() }, (0 until n).map { "${at(it)}$EN${at(it + 1)}" },
+                hourTicks(n, 60 / BandHistory.BIN_MIN, from * BandHistory.BIN_MIN), "steps", { Fmt.count(it) },
+                "Steps every 10 minutes" + (top?.let { ", most from ${at(it)}: ${Fmt.count(bins[it])}" } ?: "") + ".",
             ),
             sel, { sel = it },
         )
@@ -621,7 +688,9 @@ private fun StepsAbove(s: UiState) {
     Section("Your day by activity") {
         val start = startOf(date)
         val end = if (s.past) startOf(date.plusDays(1)) else now
-        val segs = remember(s.marks, start, end, d?.hrMin) { DoingMath.segments(s.marks, start, end, d?.hrMin.orEmpty()) }
+        // 5.2 V10 (B12): the band's minutes count from the day's midnight; the day starts padOff minutes in
+        val hrMin = d?.hrMin.orEmpty().drop(DayClock.padOff(date, zone))
+        val segs = remember(s.marks, start, end, hrMin) { DoingMath.segments(s.marks, start, end, hrMin) }
         if (segs.isEmpty()) {
             val p = miss(s, Perm.ACTIVITY)
             if (p != null) NeedsBlock(p) else EmptyBlock("Fills in once the phone sees you walk, ride or sit.")
@@ -647,6 +716,42 @@ private fun StepsAbove(s: UiState) {
         Gap(8)
         Note("From Android's activity recognition on this phone; the heart rate is the band's synced minutes.")
     }
+    RaceSection(s, ins, today)
+    if (!s.past) Section("Since the band last synced") {
+        val p = miss(s, Perm.ACTIVITY)
+        if (p != null) { NeedsBlock(p); return@Section }
+        if (!s.hasStepSensor) { Note("This phone has no step counter, so only the band's synced steps count."); return@Section }
+        val g = s.phoneGap
+        if (g == null) { EmptyBlock("Steps you take after the band's last sync show here, counted by this phone."); return@Section }
+        val band = d?.steps ?: 0L
+        // 6.0 C-97: "Together" is the steps number every page shows (StepsNow: MOVE's hero), so the phone's part is what that
+        // number adds; the phone's own count waits here until it joins the day's merge
+        val joined = StepsNow.phoneAdded(steps, d?.steps)
+        val about = g.about && joined > 0
+        ValueRows(listOfNotNull(
+            Triple("The band's steps", d?.stepsNewest?.let { "Synced up to ${hm(it)}" }, Fmt.count(band)),
+            Triple("This phone since then", when {
+                joined == 0L && g.steps > 0 -> "From ${hm(g.since)}: ${Fmt.count(g.steps)} counted, added at the next minute's merge"
+                g.about -> "From ${hm(g.since)}; about: the phone's readings around the sync are far apart"
+                g.exact -> "From ${hm(g.since)}"
+                else -> "From ${hm(g.since)}; the phone's count starts a little after the sync"
+            }, (if (about) "about " else "") + Fmt.count(joined)),
+            Triple("Together", "Band first, then phone: never counted twice; the number on MOVE", (if (about) "about " else "") + Fmt.count(steps ?: band)),
+        ))
+        s.spm?.let { Gap(8); Note("Walking now at $it steps a minute.") }
+    }
+    if (!s.past) PhoneVsBandSection(s)
+    // 4.8 U6 goals that move, T6 weather and steps, T7 screen against steps, T8 steps with the screen on
+    PriceStepsSections(s)
+    // 4.10 T5 your usual walking speed (compact), T14 lift or stairs
+    WalkSpeedSection(s, full = false)
+    LiftStairsSection(s)
+}
+
+/** F34: today's running steps against yesterday's and your best day's (5.2 V10: from the day's start; its own block so a render can show it). */
+@Composable
+internal fun RaceSection(s: UiState, ins: Ins?, today: LocalDate) {
+    val c = air
     val race = ins?.race
     if (race != null && race.today.isNotEmpty()) Section("Race yesterday and your best day") {
         var vs by remember { mutableIntStateOf(0) }
@@ -669,28 +774,15 @@ private fun StepsAbove(s: UiState) {
         var sel by remember { mutableStateOf<Int?>(null) }
         AirChart(
             ChartData(
-                ChartKind.LINE, (0 until n).map { race.today.getOrNull(it)?.toDouble() }, (0 until n).map { "By ${Fmt.clock(it * 10 + 10)}" },
-                hourTicks(n, 6), "steps so far", { Fmt.count(it) }, "Today's steps so far against $who, every 10 minutes.",
-                prev = (0 until n).map { other.getOrNull(it)?.toDouble() },
+                // 5.2 V10 (B11): from the day's end hour (the race counts every 10 minutes from the date's midnight)
+                ChartKind.LINE, (0 until n).map { race.today.getOrNull(race.from + it)?.toDouble() }, (0 until n).map { "By ${Fmt.clock((race.from + it) * 10 + 10)}" },
+                hourTicks(n, 6, race.from * 10), "steps so far", { Fmt.count(it) }, "Today's steps so far against $who, every 10 minutes.",
+                prev = (0 until n).map { other.getOrNull(race.from + it)?.toDouble() },
             ),
             sel, { sel = it },
         )
         ClearMapLegend(listOf(RouteInk(c.series, if (s.past) "This day" else "Today"), RouteInk(c.seriesPrev, cap(who), dashed = true)))
         if (vs == 1) race.bestDate?.let { Note("Your best day of the last 30: ${Fmt.date(it, today)}") }
-    }
-    if (!s.past) Section("Since the band last synced") {
-        val p = miss(s, Perm.ACTIVITY)
-        if (p != null) { NeedsBlock(p); return@Section }
-        if (!s.hasStepSensor) { Note("This phone has no step counter, so only the band's synced steps count."); return@Section }
-        val g = s.phoneGap
-        if (g == null) { EmptyBlock("Steps you take after the band's last sync show here, counted by this phone."); return@Section }
-        val band = d?.steps ?: 0L
-        ValueRows(listOf(
-            Triple("The band's steps", d?.stepsNewest?.let { "Synced up to ${hm(it)}" }, Fmt.count(band)),
-            Triple("This phone since then", if (g.exact) "From ${hm(g.since)}" else "From ${hm(g.since)}; the phone's count starts a little after the sync", Fmt.count(g.steps)),
-            Triple("Together", "Band first, then phone: never counted twice", Fmt.count(band + g.steps)),
-        ))
-        s.spm?.let { Gap(8); Note("Walking now at $it steps a minute.") }
     }
 }
 
@@ -702,7 +794,7 @@ private fun MoveScreen(s: UiState) {
     val nav = LocalNav.current
     val clock = LocalClock.current
     val now = clock.millis()
-    val today = LocalDate.now(clock)
+    val today = DayClock.today(clock)
     val b = s.burn
     val c = b.still
     val n = b.stillNow
@@ -768,20 +860,27 @@ private fun MoveScreen(s: UiState) {
             Gap(8)
             Note("No nudges from ${Fmt.clock(c.offFrom)} to ${Fmt.clock(c.offTo)}. The notification has Snooze 15 min and Start circuit.")
         }
+        // L2 (4.1): the band's buzz sits with the alert's own settings
+        BuzzSection(s)
         Section(if (s.past) "Hours you moved, ${Fmt.date(date, today)}" else "Hours you moved") {
             val hours = if (s.past) pastTiles(s.day, c, b.runs, date) else b.ins?.tiles?.tiles.orEmpty()
-            if (hours.isEmpty()) { EmptyBlock("Fills in when the band syncs today's steps."); return@Section }
-            T("${hours.count { it.lit }} of ${hours.size} waking hours moved", AirType.bodyStrong)
+            // 6.0 C-86 / P-57 / P-46: the one HoursMoved number (MOVE's), so far; hours still to come are drawn empty, never missed
+            // round 4 C-65: hours spent asleep are left out
+            val hm = HoursMoved.of(hours, if (s.past) null else HoursMoved.nowMin(clock), HoursMoved.asleepHours(date, clock.zone, hours.map { it.hour }, HoursMoved.sleepsOf(s, date, clock.zone)), c)
+            if (hours.isEmpty() || hm == null) { EmptyBlock("Fills in when the band syncs today's steps."); return@Section }
+            T("${hm.count()} waking hours moved", AirType.bodyStrong)
+            T(hm.window().replaceFirstChar { it.uppercase() }, AirType.secondary, color = air.text2)
             Gap(8)
             var sel by remember { mutableStateOf<Int?>(null) }
             val good = air.good
             AirChart(
                 ChartData(
-                    ChartKind.BARS, hours.map { it.steps.toDouble() },
-                    hours.map { "${Fmt.clock(it.hour * 60)}$EN${Fmt.clock(it.hour * 60 + 60)}" + (if (it.circuit) " · circuit" else "") + if (it.lit) " · moved" else "" },
+                    ChartKind.BARS, hours.map { if (it.hour in hm.done) it.steps.toDouble() else null },
+                    hours.map { "${Fmt.clock(it.hour * 60)}$EN${Fmt.clock(it.hour * 60 + 60)}" + (if (it.circuit) " · circuit" else "") + if (it.lit) " · moved" else if (it.hour !in hm.done) " · to come" else "" },
                     hours.indices.filter { it % 3 == 0 }.map { it to Fmt.clock(hours[it].hour * 60) }, "steps an hour", { Fmt.count(it) },
-                    "Steps in each waking hour; ${hours.count { it.lit }} of ${hours.size} hours moved.",
-                    goal = 250.0, goalLabel = "250", colors = hours.map { if (it.lit) good else null },
+                    "Steps in each waking hour; ${hm.count()} hours moved so far" + (if (hm.toCome > 0) ", ${hm.toCome} to come." else "."),
+                    // round 5 C-123: an hour over and not moved is drawn grey, so moved and unmoved never share a colour
+                    goal = 250.0, goalLabel = "250", colors = hours.map { if (it.lit) good else air.text2 },
                 ),
                 sel, { sel = it },
             )
@@ -830,8 +929,8 @@ private fun sitInfo(sit: Sitting?) = InfoText(
 private fun pastTiles(d: BandDay?, c: StillCfg, runs: List<CircuitRun>, date: LocalDate): List<HourTile> {
     val bins = d?.stepBins.orEmpty()
     if (bins.isEmpty()) return emptyList()
-    val fromH = (c.offTo + 59) / 60
-    val toH = if (c.offFrom > c.offTo) c.offFrom / 60 else 24
+    val fromH = StillCfg.wakeFromH(c) // round 5 P-88: the Move page's hours, as BurnMath counts them
+    val toH = StillCfg.wakeToH(c)
     val per = 60 / BandHistory.BIN_MIN
     val ch = runs.filter { dateOf(it.start) == date }.map { Instant.ofEpochMilli(it.start).atZone(zone).hour }.toSet()
     return (fromH until max(fromH + 1, toH)).map { h -> HourTile(h, (h * per until (h + 1) * per).sumOf { bins.getOrElse(it) { 0 } }, h in ch) }
@@ -843,7 +942,7 @@ private fun pastTiles(d: BandDay?, c: StillCfg, runs: List<CircuitRun>, date: Lo
 private fun CircuitScreen(s: UiState) {
     val a = LocalActs.current
     val nav = LocalNav.current
-    val today = LocalDate.now(LocalClock.current)
+    val today = DayClock.today(LocalClock.current)
     val b = s.burn
     val p = b.plan
     val date = s.hist.past?.date ?: today
@@ -960,16 +1059,16 @@ private fun CircuitScreen(s: UiState) {
                 "A smaller rise for the same reps usually means you got fitter.",
             ))
         }
-        Section("Streak and level up") {
+        Section("Streak and progression") {
             val t = b.ins?.tiles
             if (t == null) { EmptyBlock("Fills in once the band syncs today's steps."); return@Section }
             Stats(listOf(
                 "Days in a row" to "${t.streak}",
-                "Reps this week" to Fmt.count(t.repsWeek.values.sum()),
+                "Reps since Monday" to Fmt.count(t.repsWeek.values.sum()),
                 "Reps in all" to Fmt.count(t.repsAll.values.sum()),
             ))
             Gap(8)
-            Note("A day counts for the streak with ${t.target} or more hours moved.")
+            Note("A day counts for the streak with ${t.target} or more hours moved." + frozenWords(t.frozen))
             val lv = b.ins?.level
             if (lv != null) {
                 Gap()
@@ -983,10 +1082,12 @@ private fun CircuitScreen(s: UiState) {
                         }
                     }
                     Gap(8)
-                    TonalButton(if (lv.up == true) "Level up" else "Step back") { a.burn(BurnCmd.ApplyLevel) }
+                    TonalButton(if (lv.up == true) "Make it harder" else "Make it easier") { a.burn(BurnCmd.ApplyLevel) }
                 }
             }
         }
+        // 4.12 Q2 push, pull and legs balance, Q5 circuit time, Q8 your best hour, Q3 the strength benchmarks
+        StrengthCircuitSections(s)
     }
 }
 
@@ -997,7 +1098,7 @@ private fun CircuitRunScreen(s: UiState) {
     val a = LocalActs.current
     val clock = LocalClock.current
     val now = clock.millis()
-    val today = LocalDate.now(clock)
+    val today = DayClock.today(clock)
     val b = s.burn
     val l = b.live
     val view = LocalView.current
@@ -1012,6 +1113,9 @@ private fun CircuitRunScreen(s: UiState) {
                     Note("${Fmt.date(dateOf(r.start), today)} at ${hm(r.start)}")
                 }
             }
+            // 4.12 Q1 the last circuit's rep speed, set by set; Q4 how hard it felt
+            RepFadeSection(s)
+            RateCircuitRow(s)
             return@DetailScreen
         }
         val items = l.plan.items
@@ -1043,6 +1147,8 @@ private fun CircuitRunScreen(s: UiState) {
                     TonalButton(if (e.timed) "Done" else "Done with ${e.name.lowercase()}", modifier = Modifier.fillMaxWidth()) { a.burn(BurnCmd.Done) }
                     Gap(8)
                     Note("Counted: " + if (e.count == Counting.NEAR && !b.hasProximity) "this phone has no proximity sensor, tap One more for each rep." else e.count.how + ".")
+                    // 4.4 C18: why the rep counter is paused (the phone on a desk or in a bag)
+                    RepPlaceNote(s, e.count)
                     if (e.count == Counting.NEAR && l.near) Note("The phone sees you close.")
                 }
                 CircuitLive.Phase.REST -> {
@@ -1112,6 +1218,8 @@ private fun CircuitRunScreen(s: UiState) {
                 )
             }
         }
+        // 4.12 Q1 rep speed live: each rep's time, the slow ones marked
+        RepFadeSection(s)
         Section("This circuit") {
             val todayRuns = b.runs.filter { dateOf(it.start) == today }
             Stats(listOfNotNull(
@@ -1128,12 +1236,29 @@ private fun CircuitRunScreen(s: UiState) {
 
 // ---------------------------------------------------------------- workouts
 
+/**
+ * Round 5 P-81: a band workout's distance with its source: the route recorded over it (GPS) first, the band's figure
+ * then named "band estimate"; [gps] = the longest recording that overlaps it (over 50 m), null without one.
+ */
+internal object WorkoutDist {
+    class Of(val gps: Double?, val band: Double?)
+
+    fun of(w: Workout, sessions: List<SessionMeta>): Of {
+        val a = w.start.toEpochMilli(); val b = w.end.toEpochMilli()
+        val gps = sessions.filter { it.start < b && it.end > a && it.metres > 50 }.maxOfOrNull { it.metres }
+        return Of(gps, w.distanceM?.takeIf { it > 0 })
+    }
+
+    /** "5.9 km by GPS" / "6.4 km, band estimate" (the list row). */
+    fun line(d: Of): String? = d.gps?.let { "${Fmt.dist(it)} by GPS" } ?: d.band?.let { "${Fmt.dist(it)}, band estimate" }
+}
+
 @Composable
 private fun WorkoutsScreen(s: UiState) {
     val a = LocalActs.current
     val clock = LocalClock.current
     val now = clock.millis()
-    val today = LocalDate.now(clock)
+    val today = DayClock.today(clock)
     val ins = s.insight
     val items = ins?.workouts?.items ?: s.day?.workouts.orEmpty().map { WorkoutIns(it, null, null, null) }
     val z = s.zones
@@ -1152,9 +1277,9 @@ private fun WorkoutsScreen(s: UiState) {
                     ListRow(
                         workoutName(w),
                         listOfNotNull(
-                            "${Fmt.date(w.start.atZone(zone).toLocalDate(), today)} ${hm(w.start)}",
+                            "${Fmt.date(dateOf(w.start.toEpochMilli()), today)} ${hm(w.start)}",
                             Fmt.dur(Duration.between(w.start, w.end).toMinutes().toInt()),
-                            w.distanceM?.takeIf { it > 0 }?.let { Fmt.dist(it) },
+                            WorkoutDist.line(WorkoutDist.of(w, s.sessions)), // round 5 P-81: each distance names its source
                             w.avgHr?.let { Fmt.bpm(it) },
                         ).joinToString(" · "),
                         pill = if (open == key) Tone.NEUTRAL to "Shown" else null,
@@ -1163,11 +1288,14 @@ private fun WorkoutsScreen(s: UiState) {
             }
             val sel = list.firstOrNull { it.w.start.toEpochMilli() == open } ?: return@Section
             val w = sel.w
-            SubTitle(workoutName(w) + ", " + Fmt.date(w.start.atZone(zone).toLocalDate(), today))
+            SubTitle(workoutName(w) + ", " + Fmt.date(dateOf(w.start.toEpochMilli()), today))
             Stats(listOfNotNull(
                 "Time" to Fmt.dur(Duration.between(w.start, w.end).toMinutes().toInt()),
-                w.distanceM?.takeIf { it > 0 }?.let { "Distance" to Fmt.dist(it) },
-                w.avgHr?.let { "Heart" to Fmt.bpm(it) },
+                // round 5 P-81: with a route recorded over it the GPS distance leads; the band's figure is its estimate
+                WorkoutDist.of(w, s.sessions).let { d -> d.gps?.let { "Distance by GPS" to Fmt.dist(it) } },
+                WorkoutDist.of(w, s.sessions).band?.let { "Band estimate" to Fmt.dist(it) },
+                // round 5 C-123: two measures of one run name their source (the route's own average reads 149 where the band's says 150)
+                w.avgHr?.let { (if (WorkoutDist.of(w, s.sessions).gps != null) "Heart, band's average" else "Heart") to Fmt.bpm(it) },
                 w.maxHr?.let { "Highest" to Fmt.bpm(it) },
                 w.kcal?.let { "Burned" to Fmt.kcal(it) },
                 w.steps?.let { "Steps" to Fmt.count(it) },
@@ -1188,7 +1316,7 @@ private fun WorkoutsScreen(s: UiState) {
                     "How hard the workout was and how fast your heart came back down.",
                     "Load: minutes in each zone times the zone's number (zone 3 for 10 min = 30). Fall: the heart rate at the end minus 2 minutes later." +
                         (sel.load?.let { " This one: load $it" } ?: "") + (sel.drop2?.let { ", fell $it bpm." } ?: "."),
-                    "The band's heart rate by the minute, with zones from your age and resting heart rate.",
+                    "The band's heart rate by the minute, with zones from " + ZoneFrom.of(z) + ".", // C-25: the zones' own source
                     "A faster fall after the same effort usually means better fitness.",
                 ))
             }
@@ -1244,20 +1372,25 @@ private fun WorkoutsScreen(s: UiState) {
                 ),
                 sel, { sel = it },
             )
+            // 5.2 W2: tagged days are left out of the usual week, and said
+            if (load.tagged > 0) { Gap(8); Note("${load.tagged} tagged ${if (load.tagged == 1) "day" else "days"} of the last 28 left out of your usual week.") }
             Computed(InfoText(
                 "How much training the last 7 days held against your usual week.",
                 "Each minute in a zone counts as the zone's number. Last 7 days: ${Fmt.count(load.acute)}; your average week of the last 28 days: ${Fmt.count(load.chronic)}" +
+                    (if (load.tagged > 0) " (the average of the ${28 - load.tagged} untagged days, times 7: days tagged sick, injured, travel, festival or band off are left out)" else "") +
                     (load.ratio?.let { "; ${Fmt.num(it, 2)} times your usual." } ?: "."),
                 "The band's heart rate by the minute over ${load.days} days.",
                 "Between 0.8 and 1.3 times your usual is steady; well above builds fast and needs rest after.",
             ))
         }
+        // 4.12 S1 the 80/20 check, S2 sameness of the week, S3 fresh for a date, S11 the week sketch
+        TrainingSections(s)
         val rec = ins?.recover
         if (rec != null) Section("Recovery time") {
             val left = rec.until.toEpochMilli() > now
             ToneLine(if (left) "Recovering until ${whenWord(rec.until.toEpochMilli(), today)}" else "Recovered", if (left) Tone.WATCH else Tone.GOOD, AirType.bodyStrong)
             Gap(8)
-            Note("After ${workoutName(rec.w)} on ${Fmt.date(rec.w.start.atZone(zone).toLocalDate(), today)}: about ${Fmt.num(rec.hours)} h.")
+            Note("After ${workoutName(rec.w)} on ${Fmt.date(dateOf(rec.w.start.toEpochMilli()), today)}: about ${Fmt.num(rec.hours)} h.")
             rec.reasons.forEach { Note("· $it") }
             Computed(InfoText(
                 "About how long your body needs after your last hard workout.",
@@ -1267,7 +1400,7 @@ private fun WorkoutsScreen(s: UiState) {
             ))
         }
         val act = ins?.active
-        if (act != null) Section("Active minutes this week") {
+        if (act != null) Section("Active minutes, last 7 days") {
             ValueUnit("${act.total}", "of 150 min")
             Gap(8)
             ProgressBar(act.total / 150f, act.total >= 150)
@@ -1306,13 +1439,28 @@ private fun WorkoutsScreen(s: UiState) {
                     }
                 }
                 Gap(8)
+                // round 5 P-81: the distance names its source; one that a band workout or a recording covers is listed there only
+                Note("Distance from your day's trail (the phone's location). One your band also recorded as a workout, or you recorded as a route, is listed there, not here.")
+                Gap(4)
                 Note("“As if flat” is the pace with the hills taken out, worked out on this phone from a published running-cost formula.")
             } else if (t.cfg.on) {
                 Gap(8); Note("None yet. They come from the day's trail, so the trail needs to be on.")
             } else {
-                Gap(8); Note("They come from the day's trail, which is off. Switch it on in Today's trail and places.")
+                Gap(8); Note("They come from the day's trail, which is off. Switch it on in WORKOUTS > Trails.")
             }
         }
+        DriftSection(s)
+        // 4.5 S4: days since a hard effort, a long walk, a rest day, a strength day, a long night
+        DaysSinceSection(s)
+        // 4.10 S5 what heat costs you on steady walks and runs
+        HeatCostSection(s)
+        // 4.11 S10 the best-effort heart curve, this month against last
+        BestEffortSection(s, full = false)
+        // 4.12 Q4 how hard each session felt, Q8 your best hour, S7 the walk-to-run plan, S9 the sweat rate test
+        RateSessionsSection(s)
+        BestHourWorkoutsRow(s)
+        WalkRunSection(s)
+        SweatSection(s)
     }
 }
 
@@ -1321,8 +1469,9 @@ private fun WorkoutsScreen(s: UiState) {
 @Composable
 private fun RecordScreen(s: UiState) {
     val a = LocalActs.current
+    val nav = LocalNav.current
     val clock = LocalClock.current
-    val today = LocalDate.now(clock)
+    val today = DayClock.today(clock)
     val z = s.zones
     val t = s.trail
     var band by remember { mutableStateOf<Long?>(null) }
@@ -1360,23 +1509,39 @@ private fun RecordScreen(s: UiState) {
             ClearMapLegend(inks.values, listOf("Start" to false, (if (s.recording) "You now" else "End") to true))
             Gap(8)
             RowGroup {
-                SwitchRow("Street map", if (s.noMap) "Off: the route on a plain grid, no network" else "OpenStreetMap; its server sees only the area shown", !s.noMap) { a.toggleMap() }
+                SwitchRow("Street map", if (s.noMap) "Off: the route on a plain grid, no network" else if (OfflineTiles.pack != null) "Your offline map pack; no map server is asked" else if (!NetGate.on) NetGate.OFF_WORDS else "OpenStreetMap; its server sees only the area shown", !s.noMap) { a.toggleMap() }
             }
+            // 4.10 D24 the offline map pack
+            MapPackRow(s)
+            // 5.1: every day's trail on the same map, a day, a week, a month (TRAILS)
+            Gap(8)
+            RowGroup { ListRow("All your trails: day, week, month", "Every walk, ride and drive, drawn by itself", Icons.Rounded.Explore, chevron = true) { a.trail(TrailCmd.Range(TrailRange.DAY)); nav.open("places") } }
             if (pts.size >= 2) { Gap(4); Note("Tap the route for the time, distance and heart there. Pinch to zoom, double tap to fit.") }
         }
         Section(if (s.recording) "Live" else "This route") {
-            if (stats == null && !s.recording) { Note("No route shown yet."); return@Section }
+            // 4.15.2 Record by itself, just above Auto-pause (shown with no route too: it is how a route starts)
+            if (stats == null && !s.recording) { Note("No route shown yet."); AutoRecRow(s); return@Section }
             val st = stats
             Stats(listOfNotNull(
                 "Time" to TrackMath.clock(if (s.recording) s.recordS else st?.elapsedS ?: 0),
+                // 6.0 P-42: the moving time the pace is worked out over, beside the time in all (as the WORKOUTS card says it)
+                st?.takeIf { it.distanceM > 50 && it.movingS > 0 }?.let { "Moving" to TrackMath.clock(it.movingS) },
                 st?.let { "Distance" to Fmt.dist(it.distanceM) },
-                st?.takeIf { it.distanceM > 50 && it.movingS > 0 }?.let { "Pace" to Fmt.pace(it.movingS * 1000.0 / it.distanceM) },
-                if (s.recording && s.connected && s.bpm != null) "Heart" to Fmt.bpm(s.bpm) else st?.avgBpm?.let { "Heart" to Fmt.bpm(it) },
+                // round 5 C-123: the word in the label, never inside the value ("6:23 /km MOVING")
+                st?.takeIf { it.distanceM > 50 && it.movingS > 0 }?.let { "Moving pace" to Fmt.pace(it.movingS * 1000.0 / it.distanceM) },
+                if (s.recording && s.connected && s.bpm != null) "Heart" to Fmt.bpm(s.bpm) else st?.avgBpm?.let { "Heart, route average" to Fmt.bpm(it) },
                 st?.maxBpm?.let { "Highest" to Fmt.bpm(it) },
-                st?.let { "Climbed" to "${Fmt.num(it.climbM)} m" },
+                // C-17: GPS height alone is approximate (the barometer's climb is not); round 6 P-104: the source named
+                st?.let { (if (it.climbApprox) "Climbed, GPS height" else "Climbed, barometer") to (if (it.climbApprox) "about " else "") + "${Fmt.num(it.climbM)} m" },
             ))
+            // round 6 P-104: GPS height reading more than the band's floors for the whole day says why
+            val bandClimb = if (s.past) null else HcFresh.day(s, DayClock.today(LocalClock.current), LocalClock.current.zone)?.elevationM
+            gpsWander(st?.climbM, st?.climbApprox == true, bandClimb)?.let { Gap(8); Note(it) }
             if (s.recording && s.connected && s.bpm != null && z != null) { Gap(8); z.zoneOf(s.bpm).let { ZoneChip(it, ZONE_WORDS[it]) } }
             if (s.recording && (!s.connected || s.bpm == null)) { Gap(8); Note("No heart rate: the band is not connected, so the route is drawn dashed.") }
+            AutoRecRow(s)
+            // 4.12 S12 auto-pause: paused now, the time paused, the switch
+            AutoPauseRow(s)
         }
         Column {
             if (bandPts != null) {
@@ -1385,7 +1550,12 @@ private fun RecordScreen(s: UiState) {
             }
             FilledButton(if (s.recording) "Stop recording" else "Start recording", if (s.recording) Icons.Rounded.Stop else Icons.Rounded.PlayArrow, Modifier.fillMaxWidth()) { a.toggleRecord() }
             if (s.recording) s.screenOff?.let { Gap(8); Note(it) }
+            // 4.6 Y2: the recording's checkpoint dot (healthy, late, stopped) and a session picked up after a stop
+            RecordHealth(s)
             if (!s.recording) miss(s, Perm.NOTIFY)?.let { Gap(8); Note("Recording with the screen off shows a notification: turn on notifications in Settings, Permissions.") }
+            // 4.12 S7 a walk-to-run session with this recording; S13 take a photo that pins to this point
+            WalkRunRecordRow(s)
+            PhotoButtonRow(s)
         }
         val st = stats
         if (st != null && st.splits.isNotEmpty()) Section("Splits") {
@@ -1414,6 +1584,9 @@ private fun RecordScreen(s: UiState) {
                 "On the same route, more metres per beat means fitter.",
             ))
         }
+        // 4.12 S8 pacing score of the route shown; S13 its photo pins on the route and the heart line
+        PacingSection(s, pts)
+        PhotoPinsSection(s, pts)
         if (st != null && pts.size >= 2) Section("Hills") {
             val prof = remember(pts) { Height.profile(pts, emptyList()) }
             if (prof.size >= 2) {
@@ -1427,7 +1600,7 @@ private fun RecordScreen(s: UiState) {
                     ChartData(
                         ChartKind.LINE, pp.map { it.second }, pp.map { "At ${Fmt.dist(it.first * 1000)}" },
                         pp.indices.filter { it % q == 0 }.map { it to Fmt.dist(pp[it].first * 1000) }, "height, m", { "${Fmt.num(it)} m" },
-                        "Height along the route; ${Fmt.num(Height.climb(prof))} m climbed.",
+                        "Height along the route; ${if (st.climbApprox) "about " else ""}${Fmt.num(st.climbM)} m climbed.",
                     ),
                     sel, { sel = it },
                 )
@@ -1492,6 +1665,8 @@ private fun RecordScreen(s: UiState) {
             Gap(8)
             TonalButton(if (playing) "Pause" else "Play the route", if (playing) Icons.Rounded.Pause else Icons.Rounded.PlayArrow) { playing = !playing }
         }
+        // 5.2 B6 Y3: where each stretch of this recording's heart comes from
+        if (bandPts == null) RecordingStretchSection(s)
         Section("Recordings") {
             val list = s.sessions.sortedByDescending { it.start }
             if (list.isEmpty()) EmptyBlock("Your recordings show here. Each is kept on this phone only.")
@@ -1500,7 +1675,8 @@ private fun RecordScreen(s: UiState) {
                     list.take(12).forEachIndexed { i, m ->
                         if (i > 0) Divider()
                         ListRow(
-                            "${Fmt.date(dateOf(m.start), today)}, ${hm(m.start)}", "${Fmt.dist(m.metres)} · ${Fmt.durS((m.end - m.start) / 1000)}",
+                            "${Fmt.date(dateOf(m.start), today)}, ${hm(m.start)}", "${Fmt.dist(m.metres)} · ${Fmt.durS((m.end - m.start) / 1000)}" +
+                                (if (m.start in s.out.autoRec.kept) " · started by itself" else ""),
                             pill = if (m.start == s.shownSession && bandPts == null && !s.recording) Tone.NEUTRAL to "On the map" else null,
                             trailing = { IconTarget(Icons.Rounded.Share, "Share as a GPX file") { a.shareSession(m.start) } },
                         ) { band = null; a.pickSession(m.start) }
@@ -1517,7 +1693,7 @@ private fun RecordScreen(s: UiState) {
                         if (i > 0) Divider()
                         val key = w.start.toEpochMilli()
                         ListRow(
-                            workoutName(w), "${Fmt.date(w.start.atZone(zone).toLocalDate(), today)}, ${hm(w.start)} · from this phone's GPS",
+                            workoutName(w), "${Fmt.date(dateOf(w.start.toEpochMilli()), today)}, ${hm(w.start)} · from this phone's GPS",
                             pill = if (band == key && bandPts != null) Tone.NEUTRAL to "On the map" else null,
                         ) { band = key }
                     }
@@ -1625,21 +1801,30 @@ private fun RecordScreen(s: UiState) {
             Gap(8)
             Note("The satellites in view, by system, and how many your position uses. More in use usually means a steadier route.")
         }
+        // 4.3 H9: the voice coach during a recording
+        VoiceCoachSection(s)
+        // 4.4 C15: the step metronome
+        StepMetronomeSection(s)
+        // 4.5 S6: the best hour to go out today
+        BestHourSection(s)
     }
 }
 
 // ---------------------------------------------------------------- the day's trail and places
 
+/** 5.1: the old PLACES cards (D5-D25), one row away from TRAILS ("Places tools"). */
+const val PLACES_TOOLS_ROUTE = "places-tools"
+
 @Composable
-private fun PlacesScreen(s: UiState) {
+internal fun PlacesToolsScreen(s: UiState) {
     val a = LocalActs.current
     val clock = LocalClock.current
     val now = clock.millis()
-    val today = LocalDate.now(clock)
+    val today = DayClock.today(clock)
     val t = s.trail
     val d = t.day
     val c = air
-    DetailScreen("Today's trail and places", null) {
+    DetailScreen("Places tools", null) {
         Section("Trail") {
             miss(s, Perm.LOCATION, Perm.LOCATION_ALWAYS)?.let { NeedsBlock(it); Gap() }
             val days = t.days.keys.sortedDescending().take(7)
@@ -1680,7 +1865,8 @@ private fun PlacesScreen(s: UiState) {
                     }
                 }
                 Gap(8)
-                Note("Heart colours: ${d.liveHr} points with the band's live heart rate, ${d.syncedHr} with its synced minute. GPS ran ${Fmt.dur(t.gpsMin)}, only while moving; ${d.dropped} rough points left out.")
+                // round 7 P-120: counts with thousands separators
+                Note("Heart colours: ${Fmt.count(d.liveHr)} points with the band's live heart rate, ${Fmt.count(d.syncedHr)} with its synced minute. GPS ran ${Fmt.dur(t.gpsMin)}, only while moving; ${Fmt.count(d.dropped)} rough points left out.")
             } else {
                 EmptyBlock(if (t.cfg.on) "No trail on this day yet. It starts by itself when you walk, run, cycle or ride." else "Switch it on and every walk, run, ride and drive draws itself here, a map a day.")
             }
@@ -1710,7 +1896,6 @@ private fun PlacesScreen(s: UiState) {
         }
         Section("Your places") {
             if (t.places.isEmpty()) { EmptyBlock("Places appear once the trail has seen you stay somewhere 5 minutes or more. You name them; Air Live only suggests home and work."); return@Section }
-            t.wifiPlace?.let { ToneLine("On this Wi-Fi: $it", Tone.GOOD); Note("Wi-Fi seen there before, so it works with GPS off."); Gap() }
             t.places.take(6).forEachIndexed { i, pl ->
                 if (i > 0) Gap(8)
                 Panel {
@@ -1719,7 +1904,7 @@ private fun PlacesScreen(s: UiState) {
                         T(Fmt.dur(pl.minutes), AirType.bodyStrong)
                     }
                     Note(listOfNotNull(
-                        "${pl.visits} stays", pl.avgHr?.let { "heart ${Fmt.bpm(it)}" }, pl.stepsPerH?.let { "${Fmt.count(it)} steps an hour" },
+                        "${Fmt.count(pl.visits)} ${if (pl.visits == 1) "stay" else "stays"}", pl.avgHr?.let { "heart ${Fmt.bpm(it)}" }, pl.stepsPerH?.let { "${Fmt.count(it)} steps an hour" },
                         pl.calmMin?.let { "settles in ${Fmt.dur(it.roundToInt())}" },
                     ).joinToString(" · "))
                     Gap(8)
@@ -1733,6 +1918,7 @@ private fun PlacesScreen(s: UiState) {
             Gap(8)
             Note("Heart and steps are the band's synced minutes during your stays. Settles = minutes after arriving until your heart holds near its resting rate.")
         }
+        WifiPlacesSection(t)
         if (t.heat.isNotEmpty()) Section("Heart map") {
             val cells = t.heat
             val calm = cells.minBy { it.bpm }
@@ -1775,6 +1961,8 @@ private fun PlacesScreen(s: UiState) {
             Gap(8)
             cm.mapNotNull { it.hr }.takeIf { it.isNotEmpty() }?.let { Note("Heart on the way: ${Fmt.bpm(it.average())} on average, from the band.") }
         }
+        // 4.10 T4 when to leave
+        LeaveTimeSection(s)
         if (t.travel.isNotEmpty()) Section("Travel log") {
             val tr = t.travel
             var sel by remember { mutableStateOf<Int?>(tr.lastIndex) }
@@ -1846,6 +2034,7 @@ private fun PlacesScreen(s: UiState) {
             }
         }
         Section("Weather, UV and air") {
+            if (!NetGate.on) { Note(NetGate.OFF_WORDS); return@Section } // 4.14 Z3
             RowGroup {
                 SwitchRow("Weather where you are", if (t.wxOn) "On, about 1 km around you" else "Off", t.wxOn) { a.trail(TrailCmd.Weather(it)) }
             }
@@ -1869,7 +2058,7 @@ private fun PlacesScreen(s: UiState) {
                 }
             }
             Gap(8)
-            Note("From Open-Meteo, a free service with no account: it gets your place rounded to about 1 km, at most once an hour while this screen is open. Off until you switch it on.")
+            Note("From Open-Meteo, a free service with no account: it gets your place rounded to about 1 km, at most once an hour while this screen is open. Off until you switch it on. With it on, What heat costs you (Workouts) also asks once a day per place for the past hours' temperatures of walks or runs that have none.")
         }
         Section("Nudges at your places") {
             val gym = t.named.any { it.kind == PlaceKind.GYM }
@@ -1884,6 +2073,43 @@ private fun PlacesScreen(s: UiState) {
     }
 }
 
+/** 5.2 B4 (E11): Wi-Fi places, kept with Air Live closed: the switch, what stops it, what it placed. */
+@Composable
+internal fun WifiPlacesSection(t: TrailUi) {
+    val a = LocalActs.current
+    val clock = LocalClock.current
+    val w = t.wifiLog
+    Section("Wi-Fi places") {
+        t.wifiPlace?.let { ToneLine("On this Wi-Fi: $it", Tone.GOOD); Gap(8) }
+        RowGroup {
+            SwitchRow(
+                "Keep Wi-Fi places with Air Live closed",
+                if (w.on) "Each time the phone joins a Wi-Fi, and every 15 minutes" else "Off: only while Air Live is open",
+                w.on,
+            ) { a.trail(TrailCmd.WifiBg(it)) }
+        }
+        Gap(8)
+        when {
+            !w.on -> Note("Turn it on to place days with no trail by your places' Wi-Fi: office and home days, sleep by place and your places' time.")
+            !w.fine -> Note("Needs precise location: Android tells an app which Wi-Fi it is on only then.")
+            !w.bg -> {
+                ToneLine("Location is not set to “Allow all the time”, so Wi-Fi places are kept only while Air Live is open.", Tone.WATCH)
+                Gap(8)
+                TonalButton("Turn on") { a.trail(TrailCmd.AllowBackground) }
+            }
+            w.known == 0 -> Note("No Wi-Fi is tied to a place yet. It is learned while the trail sees you at a named place on its Wi-Fi.")
+            else -> ValueRows(listOfNotNull(
+                Triple("Wi-Fi tied to your places", "Learned while the trail saw you there", "${w.known}"),
+                Triple("Arrivals, last 7 days", "At a named place, told by its Wi-Fi", "${w.arrivals}"),
+                Triple("Days with no trail", "Placed by Wi-Fi, last 60 days", if (w.days == 0) "None yet" else "${w.days} · ${Fmt.dur(w.minutes)}"),
+                w.lastAt?.let { at -> val z = Instant.ofEpochMilli(at).atZone(clock.zone); Triple("Last noted", null, "${Fmt.date(DayClock.dayOf(z.toInstant(), clock.zone), DayClock.today(clock))}, ${Fmt.clock(z.toLocalTime())}") },
+            ))
+        }
+        Gap(8)
+        Note("Air Live keeps the time and which of your places the Wi-Fi belongs to, never the network's name or address (only a scrambled code). With the phone's location off, Android hides which Wi-Fi it is, so nothing is kept then. Pause on the trail pauses it. Kept 62 days on this phone.")
+    }
+}
+
 // ---------------------------------------------------------------- calories
 
 @Composable
@@ -1892,8 +2118,9 @@ private fun CaloriesScreen(s: UiState) = NumberDetail("kcal", s, "Calories burne
 @Composable
 private fun CaloriesAbove(s: UiState) {
     val a = LocalActs.current
-    val today = LocalDate.now(LocalClock.current)
-    val d = s.day
+    val today = DayClock.today(LocalClock.current)
+    // 6.0 C-53 (a): the day read for the date on screen (HcFresh), never yesterday's undated day before today's first read
+    val d = HcFresh.day(s, s.hist.past?.date ?: today, LocalClock.current.zone)
     val c = air
     Section(if (s.past) "Burned, ${Fmt.date(s.hist.past!!.date, today)}" else "Burned today") {
         val p = miss(s, Perm.HEALTH)
@@ -1905,20 +2132,24 @@ private fun CaloriesAbove(s: UiState) {
         Gap()
         Stats(listOfNotNull(
             d.activeKcal?.let { "Moving" to Fmt.kcal(it) },
-            d.steps?.let { "Steps" to Fmt.count(it) },
+            // 6.0 C-97: the steps number every page shows (StepsNow)
+            (StepsNow.steps(s, s.hist.past?.date ?: today, LocalClock.current.zone) ?: d.steps)?.let { "Steps" to Fmt.count(it) },
             d.distanceM?.let { "Distance" to Fmt.dist(it) },
             d.floors?.let { "Floors" to Fmt.num(it) },
-            d.exerciseMin?.let { "Active time" to Fmt.dur(it) },
-            d.elevationM?.let { "Climbed" to "${Fmt.num(it)} m" },
+            d.exerciseMin?.let { "Band active time" to Fmt.dur(it) }, // 6.0 P-28: the band's own count, not Active minutes
+            // round 6 P-104: the source named, as Record a route names its own
+            d.elevationM?.let { CLIMB_BAND to "${Fmt.num(it)} m" },
         ))
     }
     if (!s.past) Section("Burned against eaten") {
         val f = s.burn.ins?.food
         var add by remember { mutableStateOf("") }
-        if (f == null || f.days.none { it.eaten != null }) {
+        if (f == null || (f.days.none { it.eaten != null } && f.today.eaten == null)) { // 6.0 C-118: today's food counts too
             EmptyBlock("Type what you ate below, or log food in an app that writes to Health Connect, and the gap shows here.")
         } else {
-            val g = f.today
+            // 6.0 P-55: ONE burned-today, the band's day total the block above shows; the gap = eaten minus that
+            val g0 = f.today
+            val g = d?.totalKcal?.let { g0.copy(burned = it) } ?: g0
             Stats(listOfNotNull(
                 g.burned?.let { "Burned" to Fmt.kcal(it) },
                 "Eaten" to (g.eaten?.let { Fmt.kcal(it) } ?: "–"),
@@ -1957,8 +2188,10 @@ private fun CaloriesAbove(s: UiState) {
         }
         s.insight?.balance?.takeIf { it.days > 0 }?.let { bal ->
             Gap()
+            // round 6 P-95: ONE weight rate on MOVE: the Weight page's (your weigh-ins over 28 days, typed ones too), its window named
+            val rate = if (s.past) null else s.burn.ins?.weight?.perWeek
             Note("Last 30 days: food logged on ${bal.days} days" + (bal.kcalIn?.let { ", ${Fmt.kcal(it)} in" } ?: "") + (bal.kcalOut?.let { " and ${Fmt.kcal(it)} out on those days" } ?: "") +
-                (bal.perWeek?.let { "; weight ${Fmt.change(it, 1, "kg")} a week" } ?: "") + ".")
+                (rate?.let { "; weight ${Fmt.change(it, 1, "kg")} a week over your weigh-ins of the last 28 days, as Weight shows" } ?: "") + ".")
         }
     }
     val neat = if (s.past) null else s.burn.ins?.neat
@@ -1986,6 +2219,9 @@ private fun CaloriesAbove(s: UiState) {
             "For most people it burns more than workouts do, day after day.",
         ))
     }
+    // 4.8 R8 price list, R11 close today's gap; R1 your real daily burn, R9 weekend leak
+    PriceCaloriesSections(s)
+    ScaleCaloriesSections(s)
 }
 
 // ---------------------------------------------------------------- eating and fasting
@@ -1995,7 +2231,7 @@ private fun EatingScreen(s: UiState) {
     val a = LocalActs.current
     val clock = LocalClock.current
     val now = clock.millis()
-    val today = LocalDate.now(clock)
+    val today = DayClock.today(clock)
     val b = s.burn
     val f = b.ins?.fasting
     val cfg = b.fastCfg
@@ -2004,6 +2240,8 @@ private fun EatingScreen(s: UiState) {
             val since = f?.since
             val open = f?.windowToday
             when {
+                // round 5 C-125: under the past-day banner nothing counts or logs "now"
+                s.past -> Note("The fasting clock runs on today only. Your past fasts are in the chart below.")
                 since != null -> {
                     val (v, u) = durValue(((now - since) / 60_000).toInt(), "fasted")
                     ValueUnit(v, u)
@@ -2016,11 +2254,13 @@ private fun EatingScreen(s: UiState) {
                 }
                 else -> Note("Tap First bite when you start eating and Last bite when you stop; the clock runs from your last bite.")
             }
-            open?.second?.let { close -> Note("Today's window: ${hm(open.first)}$EN${hm(close)}") }
-            Gap()
-            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                TonalButton("First bite", modifier = Modifier.weight(1f)) { a.burn(BurnCmd.Fast(true)) }
-                TonalButton("Last bite", modifier = Modifier.weight(1f)) { a.burn(BurnCmd.Fast(false)) }
+            if (!s.past) {
+                open?.second?.let { close -> Note("Today's window: ${hm(open.first)}$EN${hm(close)}") }
+                Gap()
+                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                    TonalButton("First bite", modifier = Modifier.weight(1f)) { a.burn(BurnCmd.Fast(true)) }
+                    TonalButton("Last bite", modifier = Modifier.weight(1f)) { a.burn(BurnCmd.Fast(false)) }
+                }
             }
             Gap()
             Stats(listOfNotNull(
@@ -2067,14 +2307,16 @@ private fun EatingScreen(s: UiState) {
                 }
             }
             Gap()
-            TonalButton("I just ate", Icons.Rounded.Restaurant, Modifier.fillMaxWidth()) { a.burn(BurnCmd.Ate) }
-            Gap()
+            if (!s.past) { TonalButton("I just ate", Icons.Rounded.Restaurant, Modifier.fillMaxWidth()) { a.burn(BurnCmd.Ate) }; Gap() }
             RowGroup {
                 SwitchRow("Remind me to walk after meals", if (b.meals.on) "At " + b.meals.times.joinToString(", ") { Fmt.clock(it) } else "Off", b.meals.on) { a.burn(BurnCmd.SetMeals(b.meals.copy(on = it))) }
             }
             Gap(8)
-            Note("A walk counts when the band or phone counted 600 steps or more in 10 minutes, 15 to 60 minutes after the meal.")
+            // 6.0 C-118: the same 800 steps BurnMath.WALK_STEPS counts (a test holds the two together)
+            Note("A walk counts when the band or phone counted 800 steps or more in 10 minutes, 15 to 60 minutes after the meal.")
         }
+        // 4.8 R5 protein and water, R6 meal clock, R7 craving log
+        FoodEatingSections(s)
     }
 }
 
@@ -2086,7 +2328,7 @@ private fun WeightScreen(s: UiState) = NumberDetail("weight", s, "Weight", above
 @Composable
 private fun WeightAbove(s: UiState) {
     val a = LocalActs.current
-    val today = LocalDate.now(LocalClock.current)
+    val today = DayClock.today(LocalClock.current)
     val w = s.burn.ins?.weight
     val weighs = w?.weighs.orEmpty()
     Section("Trend") {
@@ -2095,8 +2337,10 @@ private fun WeightAbove(s: UiState) {
         } else {
             val tr = w!!.trend
             Stats(listOfNotNull(
+                // round 5 C-102: Latest = the last weigh-in (as the list below and WEEK); the smoothed value is the Trend
                 w.latest?.let { "Latest" to Fmt.kg(it) },
-                w.perWeek?.let { "Rate" to "${Fmt.change(it, 1, "kg")} a week" },
+                w.trendKg?.let { "Trend" to Fmt.kg(it) },
+                w.perWeek?.let { "Rate, 28 days" to "${Fmt.change(it, 1, "kg")} a week" }, // round 6 C-102: its window named, as Plateau's 14
                 w.target?.let { "Target" to Fmt.kg(it) },
                 w.eta?.let { "Reached around" to Fmt.date(it, today) },
             ))
@@ -2114,13 +2358,16 @@ private fun WeightAbove(s: UiState) {
             }
             Computed(InfoText(
                 "Where your weight is heading, with the day-to-day swings smoothed out.",
-                "A smoothed line through your weigh-ins, then its slope a week" + (w.perWeek?.let { " (${Fmt.change(it, 1, "kg")})" } ?: "") +
-                    (if (w.target != null) "; the target date is where that line reaches your target." else "."),
+                "Latest is your last weigh-in. Trend is a smoothed line through your weigh-ins (10 % a day). Rate is the straight line " +
+                    "through your weigh-ins of the last 28 days, the same as the plateau check" + (w.perWeek?.let { " (${Fmt.change(it, 1, "kg")} a week)" } ?: "") +
+                    (if (w.target != null) "; the target date is where that rate takes your last weigh-in to your target." else "."),
                 "Weigh-ins you typed here and ones logged in Google Health (the band does not weigh).",
                 "Water and food move it by a kilogram from day to day; the trend is what counts.",
             ))
         }
     }
+    // 4.8 R2 plateau check, R3 waist log, R4 fat and lean split, R9 Monday bump, R10 weigh-in routine
+    ScaleWeightSections(s)
     Section("Add a weigh-in") {
         var kg by remember { mutableStateOf("") }
         var target by remember { mutableStateOf(w?.target?.let { Fmt.num(it, 1) } ?: "") }
@@ -2137,10 +2384,12 @@ private fun WeightAbove(s: UiState) {
         }
         if (weighs.isNotEmpty()) {
             SubTitle("Latest weigh-ins")
-            ValueRows(weighs.takeLast(5).reversed().map { Triple(Fmt.date(it.date, today), if (it.typed) "Typed here" else "From Google Health", Fmt.kg(it.kg)) })
+            ValueRows(weighs.takeLast(5).reversed().map { Triple(Fmt.date(it.date, today), if (it.typed) "Typed here" else "From ${it.origin ?: "Google Health"}", Fmt.kg(it.kg)) })
         }
         Gap(8)
-        TextButton("Read weigh-ins from Health Connect") { a.burn(BurnCmd.AllowWeight) }
+        // round 6 C-128: the sheet only where Health Connect can run; else its Install / Update step (Turn on)
+        if (HcGate.app(s.setup.snap)) TextButton("Read weigh-ins from Health Connect") { a.burn(BurnCmd.AllowWeight) }
+        else NeedsBlock(Perm.HEALTH)
     }
 }
 
@@ -2149,7 +2398,7 @@ private fun WeightAbove(s: UiState) {
 @Composable
 private fun SensorsScreen(s: UiState) {
     val clock = LocalClock.current
-    val today = LocalDate.now(clock)
+    val today = DayClock.today(clock)
     val feed = LocalMotion.current
     val c = air
     DetailScreen("Phone sensors", null) {
@@ -2195,6 +2444,13 @@ private fun SensorsScreen(s: UiState) {
             if (feed == null || feed.na == 0L) { EmptyBlock("Motion shows while this screen is open: tilt, the force of each movement and turning."); return@Section }
             MotionPanel(feed, s.hasGyro, c)
         }
+        PhoneSensorsMore(s)
+        // 4.4 C19: indoor pace from cadence and your stride
+        IndoorPaceSection(s)
+        // 4.10 T10 phone held low
+        PhoneLowSection(s)
+        // 4.12 Q6 range-of-motion angles, the phone as an angle gauge
+        RomSection(s)
     }
 }
 
@@ -2203,7 +2459,9 @@ private fun SensorsScreen(s: UiState) {
 private fun MotionPanel(feed: MotionFeed, gyro: Boolean, c: AirColors) {
     val still = LocalStill.current
     var tick by remember { mutableLongStateOf(0L) }
-    LaunchedEffect(feed, still) { if (!still) while (true) { delay(100); tick++ } }
+    // 5.1.3: only while Air Live is on screen (a delay() loop goes on after the screen goes off, 10 times a second)
+    val started = rememberStarted()
+    LaunchedEffect(feed, still, started) { if (!still && started) while (true) { delay(100); tick++ } }
     val i = if (tick >= 0) feed.a(0) else -1
     if (i < 0) return
     val ax = feed.ax[i]; val ay = feed.ay[i]; val az = feed.az[i]

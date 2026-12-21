@@ -99,6 +99,24 @@ class BurnTest {
         assertFalse(StillMath.offHours(12 * 60, 22 * 60 + 30, 7 * 60))
     }
 
+    /** 5.1.3: a held-back still check comes back when that check said (off hours' end, 15 min), not every minute. */
+    @Test fun stillAlarmWaitsForTheHeldBackCheck() {
+        val cfg = StillCfg(minutes = 45)
+        val since = at(day, 22)
+        val now = at(day, 23)
+        // off hours from 22:30: the check at 23:00 says "look again at 07:00"; the alarm waits for it
+        val late = StillMath.decide(cfg, now, 23 * 60, since, Doing.STILL, 3, 5, false, false, false, false, 0)
+        assertEquals(at(day.plusDays(1), 7), StillMath.nextCheck(since, cfg.minutes, 0, late.nextAt, now))
+        // before 5.1.3 (nothing kept): a minute later, all night
+        assertEquals(now + min, StillMath.nextCheck(since, cfg.minutes, 0, null, now))
+        // recording: 15 minutes on
+        val rec = StillMath.decide(cfg, now, 15 * 60, since, Doing.STILL, 3, 5, true, false, false, false, 0)
+        assertEquals(now + 15 * min, StillMath.nextCheck(since, cfg.minutes, 0, rec.nextAt, now))
+        // the stretch not yet over: its end; a snooze: its end
+        assertEquals(since + 45 * min, StillMath.nextCheck(since, cfg.minutes, 0, null, since + 10 * min))
+        assertEquals(now + 20 * min, StillMath.nextCheck(since, cfg.minutes, now + 20 * min, null, now))
+    }
+
     @Test fun stillCfgAndPlanRoundTrip() {
         val c = StillCfg(true, 60, 23 * 60, 6 * 60 + 30, 123L)
         assertEquals(c, StillCfg.parse(c.line()))

@@ -22,7 +22,7 @@ class ClearLogicTest {
         assertEquals("6:50 /km", Fmt.pace(410.0))
         assertEquals("2,140 kcal", Fmt.kcal(2140))
         assertEquals("81.6 kg", Fmt.kg(81.6))
-        assertEquals("61 %", Fmt.pct(61)) // thin space
+        assertEquals("61\u202F%", Fmt.pct(61)) // round 6 C-149: narrow no-break space
         assertEquals("55–61", Fmt.range(55, 61))
         assertEquals("−0.2 kg", Fmt.change(-0.2, 1, "kg"))
         assertEquals("+3 bpm", Fmt.change(3.0, 0, "bpm"))
@@ -71,7 +71,7 @@ class ClearLogicTest {
         assertEquals(30, view.chart.values.size)
         assertNull(view.chart.values[20]) // day 50: a gap stays a gap
         assertEquals(ChartKind.LINE, view.chart.kind)
-        assertEquals(listOf(10 to "Best", 15 to "Hardest"), view.chart.marks) // lower resting is better
+        assertEquals(listOf(15 to "Highest", 10 to "Lowest"), view.chart.marks) // round 5 P-83: named by the value
         assertTrue(view.chart.summary.contains("Lowest 52"))
         assertEquals(LocalDate.of(2026, 3, 1), view.dates.last())
     }

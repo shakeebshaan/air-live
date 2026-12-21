@@ -15,6 +15,7 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
 import java.io.File
 import java.time.LocalDate
 import java.time.ZoneId
@@ -77,6 +78,8 @@ class HistCtl(
         /** Days a score looks back (the HRV status base reaches 66 days): a changed day touches the scores up to this many days after it. */
         const val LOOKBACK = 70L
         const val JOB_ID = 3401
+        /** 4.15.1: the longest the back-dated pass waits after an open for the first insights to be on screen. */
+        const val FIRST_WAIT_MS = 20_000L
     }
 
     private val dir = File(app.filesDir, "history")
@@ -94,8 +97,11 @@ class HistCtl(
     private fun h(): HistUi = ui().hist
     private fun put(f: (HistUi) -> HistUi) = set(f(h()))
 
-    fun state(): FillState? = try { fillFile.takeIf { it.exists() }?.readText()?.let(FillState::parse) } catch (_: Exception) { null }
-    private fun save(s: FillState) = try { dir.mkdirs(); fillFile.writeText(s.line()) } catch (_: Exception) {}
+    /** 4.1b: every day's back-dated scores (the AI insights read them). */
+    fun scoreMap(): Map<LocalDate, Map<String, Double>> = scores.all()
+
+    fun state(): FillState? = try { fillFile.takeIf { it.exists() }?.zText()?.let(FillState::parse) } catch (_: Exception) { null }
+    private fun save(s: FillState) = try { dir.mkdirs(); fillFile.zWrite(s.line()) } catch (_: Exception) {}
 
     /** After the day history is loaded: the scores (worked out again if their formula changed), rollups, storage. */
     fun onLoaded() {
@@ -113,6 +119,17 @@ class HistCtl(
             storage()
             passScores()
         }
+    }
+
+    /**
+     * 6.0 row 3 (C-60): the sleep need changed: every kept day's scores (the sleep score's length, readiness's sleep) are
+     * worked out again against the new need, off the main thread (presses while a pass runs join the next one).
+     */
+    fun needChanged() {
+        val days = archive.days()
+        if (days.isEmpty()) return
+        markDirty(days.first().date, LocalDate.now(zone))
+        passScores()
     }
 
     private fun markDirty(from: LocalDate, to: LocalDate) {
@@ -144,9 +161,12 @@ class HistCtl(
     private fun passScores() {
         if (passJob?.isActive == true || dirty.isEmpty()) return
         passJob = scope.launch {
+            // 4.15.1 (user ask, 13 Dec "Everything is stucked"): after an open the screens wait on the first insights; the
+            // back-dated pass (every day of the history again when the scores are not kept yet) goes after them
+            withTimeoutOrNull(FIRST_WAIT_MS) { while (ui().ins == null) delay(250) }
             val todo = dirty
             dirty = java.util.TreeSet()
-            withContext(Dispatchers.Default) {
+            withContext(LowCpu.dispatcher) {
                 val s = ui()
                 val days = archive.days()
                 val first = days.firstOrNull()?.date
@@ -156,7 +176,7 @@ class HistCtl(
                     scores.put(got)
                     scores.save()
                     val all = scores.all()
-                    val today = LocalDate.now(zone)
+                    val today = DayClock.dayOf(java.time.Instant.now(), zone) // 5.2 V10 (B12): the day you lived (the kept days are dated so)
                     for (k in Metrics.SCORES) SeriesData.of(Metrics.byKey.getValue(k), emptyList(), all, today)?.let { rollups.update(it, dates) }
                     rollups.save()
                 }
@@ -191,7 +211,8 @@ class HistCtl(
         if (s0.done) return
         fillJob = scope.launch {
             put { it.copy(fill = it.fill.copy(running = true, state = s0, error = null)) }
-            val s = withContext(Dispatchers.IO) { runMonths(src, s0, 600) { !paused } }
+            // 4.15.1: the read-back works the months out on the low-priority threads (the screens first)
+            val s = withContext(LowCpu.dispatcher) { runMonths(src, s0, 600) { !paused } }
             put { it.copy(fill = it.fill.copy(running = false, state = s)) }
             afterArchive()
             passScores()
@@ -242,9 +263,9 @@ class HistCtl(
      * expired token or a deletion means the last 30 days again. The first call only takes a token.
      */
     suspend fun followChanges(src: String) {
-        val tok = try { tokenFile.takeIf { it.exists() }?.readText()?.trim()?.takeIf { it.isNotEmpty() } } catch (_: Exception) { null }
+        val tok = try { tokenFile.takeIf { it.exists() }?.zText()?.trim()?.takeIf { it.isNotEmpty() } } catch (_: Exception) { null }
         if (tok == null) {
-            health.changesToken(src)?.let { t -> dir.mkdirs(); tokenFile.writeText(t) }
+            health.changesToken(src)?.let { t -> dir.mkdirs(); tokenFile.zWrite(t) }
             return
         }
         val (changes, next, expired) = health.changes(tok)
@@ -252,7 +273,7 @@ class HistCtl(
         val days = ChangePlan.days(changes, expired, today, zone)
         for (d in days) health.minutes(d, zone, src)?.let { archive.putMinutes(it) }
         val t = next ?: health.changesToken(src)
-        if (t != null) { dir.mkdirs(); tokenFile.writeText(t) }
+        if (t != null) { dir.mkdirs(); tokenFile.zWrite(t) }
         if (days.isNotEmpty()) {
             // the day lines of older days come from the month read (the regular read covers the last 30 days)
             val months = days.filter { it.isBefore(today.minusDays(30)) }.map { java.time.YearMonth.from(it) }.distinct()
@@ -267,9 +288,12 @@ class HistCtl(
         scope.launch {
             val r = withContext(Dispatchers.Default) {
                 val def = Metrics.byKey[key] ?: return@withContext null
-                val today = LocalDate.now(zone)
-                val data = SeriesData.of(def, archive.days(), scores.all(), today) ?: return@withContext null
-                Triple(data, rollups.get(key, Level.WEEK).ifEmpty { Rollups.of(data, Level.WEEK) }, rollups.get(key, Level.MONTH).ifEmpty { Rollups.of(data, Level.MONTH) })
+                val today = DayClock.dayOf(java.time.Instant.now(), zone) // 5.2 V10 (B12): the day you lived (the kept days are dated so)
+                // round 5 C-102 / C-97: typed weigh-ins and the phone's merged steps join the kept day lines (HistOverlay)
+                val over = if (def.lab) emptyMap() else HistOverlay.of(key, ui())
+                val data = (if (def.lab) SeriesData.of(def, emptyList(), Lab.byDay(zone), today) else HistOverlay.series(def, archive.days(), scores.all(), today, over)) ?: return@withContext null
+                // round 6 C-149: the week and month buckets (the Month and Year ranges) from the merged values when they joined
+                Triple(data, Rollups.pick(rollups.get(key, Level.WEEK), data, Level.WEEK, over.isNotEmpty()), Rollups.pick(rollups.get(key, Level.MONTH), data, Level.MONTH, over.isNotEmpty()))
             }
             if (h().open == key) put { it.copy(data = r?.first, weeks = r?.second.orEmpty(), months = r?.third.orEmpty()) }
         }
@@ -297,7 +321,19 @@ class HistCtl(
         val days = archive.days().filter { !it.date.isAfter(date) }
         if (days.isEmpty()) return null
         val mins = archive.minutesRange(date.minusDays(ScoreHistory.MIN_WINDOW), date)
-        return Insights.compute(InsIn(days, mins, ScoreHistory.endOf(date, zone), zone, s.zones, s.sleepNeed, installed = s.installedAt))
+        // 6.0 C-77 / C-79: a past day keeps its own week's goal, its merged steps, and the workouts known up to its end
+        val end = ScoreHistory.endOf(date, zone)
+        val ws = (s.history?.workouts.orEmpty() + s.insight?.workouts?.items?.map { it.w }.orEmpty()).distinctBy { it.start }.filter { !it.start.isAfter(end) }
+        return Insights.compute(
+            InsIn(
+                days, mins, end, zone, s.zones, s.sleepNeed, ws, installed = s.installedAt, goal = dayGoal(s, date).steps,
+                goalOf = stepGoalOf(s), phone = s.phoneDays.filterKeys { !it.isAfter(date) }.mapNotNull { (d, v) -> v.total?.let { d to it } }.toMap(),
+                // round 5 C-99 (b3): the usual ranges (resting heart rate's included) need the numbers' series, up to that day
+                trends = s.history?.trends.orEmpty().mapValues { (_, l) -> l.filter { !it.date.isAfter(date) } },
+                past = true,
+                age = s.age, // round 6 C-74
+            ),
+        )
     }
 
     // ---------------------------------------------------------------- commands
@@ -339,7 +375,7 @@ class HistCtl(
 
     private fun rebuildRollups() {
         val days = archive.days()
-        val today = LocalDate.now(zone)
+        val today = DayClock.dayOf(java.time.Instant.now(), zone) // 5.2 V10 (B12): the day you lived (the kept days are dated so)
         val all = scores.all()
         for (def in Metrics.all) SeriesData.of(def, days, all, today)?.let { rollups.rebuild(it) }
         rollups.save()
@@ -360,14 +396,14 @@ class HistCtl(
     // ---------------------------------------------------------------- M6: go back to any day
 
     private fun viewDay(date: LocalDate?) {
-        val today = LocalDate.now(zone)
+        val today = DayClock.dayOf(java.time.Instant.now(), zone) // 5.2 V10 (B12): the day you lived (the kept days are dated so)
         if (date == null || !date.isBefore(today)) { put { it.copy(viewDay = null, past = null) }; return }
         put { it.copy(viewDay = date) }
         scope.launch {
             val p = withContext(Dispatchers.Default) {
                 val s = ui()
                 val ins = pastIns(date, s) ?: return@withContext null
-                Past(date, PastDay.band(archive.day(date), archive.minutes(date), source(), date, zone), ins)
+                Past(date, PastDay.band(archive.day(date), archive.minutes(date), source(), date, zone, DayClock.padded(date, zone, { archive.minutes(it) })), ins)
             }
             if (h().viewDay == date) put { it.copy(past = p) }
         }
@@ -379,6 +415,7 @@ class FillJob : JobService() {
     private var job: Job? = null
 
     override fun onStartJob(params: JobParameters): Boolean {
+        Pwr.ran(applicationContext, PwrPart.JOB_FILL, 0)
         val eng = Engine.get(applicationContext)
         job = CoroutineScope(Dispatchers.Main).launch {
             val more = try { eng.backgroundFill() } catch (_: Exception) { true }

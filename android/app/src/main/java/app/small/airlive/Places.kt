@@ -25,14 +25,24 @@ import kotlin.math.tan
  * guesses a line between fixes it does not have: poor fixes and jumps are dropped, gaps stay gaps.
  */
 
-/** D26: on or off, and paused until (epoch ms). */
-data class TrailCfg(val on: Boolean = false, val pausedUntil: Long = 0, val autoWorkouts: Boolean = true) {
+/** D26: on or off, and paused until (epoch ms). 5.1 A1: on by default (a fresh install keeps the day's places from the start). */
+data class TrailCfg(val on: Boolean = true, val pausedUntil: Long = 0, val autoWorkouts: Boolean = true) {
     fun line() = "${if (on) 1 else 0},$pausedUntil,${if (autoWorkouts) 1 else 0}"
 
     companion object {
         fun parse(s: String?): TrailCfg {
             val p = s?.split(',') ?: return TrailCfg()
             return TrailCfg(p[0] == "1", p.getOrNull(1)?.toLongOrNull() ?: 0, p.getOrNull(2) != "0")
+        }
+
+        /**
+         * 5.1 A1, once per install: a stored "off" (the old default) is switched on, and the flag is set so a trail switched
+         * off after 5.1 stays off. Returns the settings to store (null = leave them) and the flag to keep.
+         */
+        fun migrate51(stored: String?, flagged: Boolean): Pair<TrailCfg?, Boolean> {
+            if (flagged) return null to true
+            val c = stored?.let { parse(it) } ?: return null to true
+            return (if (!c.on) c.copy(on = true) else null) to true
         }
     }
 }
@@ -48,10 +58,18 @@ data class Stop(val lat: Double, val lon: Double, val from: Long, val to: Long) 
 data class DayTrail(
     val date: LocalDate, val pts: List<Pt>, val legs: List<Leg>, val stops: List<Stop>, val km: Map<Doing, Double>,
     val movingS: Long, val liveHr: Int, val syncedHr: Int, val dropped: Int,
+    /** 5.1 A2: the day's still fixes (low-power, while still), never joined into the moving line; they place the stays. */
+    val stayPts: List<Pt> = emptyList(),
 ) {
     val totalKm: Double get() = km.values.sum()
+
+    /** 6.0 C-71: the day's km on foot and by bike (a drive is not a day trail's distance). */
+    val movedKm: Double get() = km.filterKeys { it != Doing.VEHICLE }.values.sum()
     fun legPts(l: Leg): List<Pt> = pts.subList(l.from, l.to + 1)
 }
+
+/** Round 4 C-100: the one GPS service of a walk. */
+enum class TrailGps { TRAIL, RECORDING }
 
 object TrailMath {
     const val MAX_ACC = 20f
@@ -64,6 +82,12 @@ object TrailMath {
         Doing.RUN -> 3_000
         else -> 5_000
     }
+
+    /** 5.1.2 part 2: the screen off on Android 12+: the trail's fixes are handed over a minute at a time (0 = one by one). */
+    fun batchMs(screenOn: Boolean, sdk: Int): Long = if (!screenOn && sdk >= 31) 60_000L else 0L
+
+    /** 5.1.2 part 2: a fix's own time (GPS time), or the arrival time when the fix has none or one far off. */
+    fun fixTime(fix: Long, now: Long): Long = if (fix > 0 && fix <= now + 60_000L && fix >= now - 10 * 60_000L) fix else now
 
     /** Fastest believable speed between two kept fixes (m/s): a jump faster than this is a bad fix, not a move. */
     fun maxSpeed(d: Doing?): Double = when (d) {
@@ -87,6 +111,19 @@ object TrailMath {
 
     fun modeAt(marks: List<DoingMark>, t: Long): Doing? = marks.lastOrNull { it.t <= t }?.what
 
+    /**
+     * Round 4 C-100 (under 1 % of their battery an hour): who runs the walk's GPS. A recording running owns it, and the day's
+     * trail draws from its fixes; else the trail runs its own. Never both: two services, two notifications and two GPS
+     * and pressure listeners for one walk (DoingReceiver starts both from one activity change).
+     */
+    fun gpsOwner(recording: Boolean): TrailGps = if (recording) TrailGps.RECORDING else TrailGps.TRAIL
+
+    /** Round 4 C-100: a recording's fix drawn on the trail: kept as the trail keeps its own, no closer than its walk pace (5 s). */
+    fun feedKeep(last: Pt?, p: Pt): Boolean = keep(last, p, null) && (last == null || p.t - last.t >= intervalMs(Doing.WALK))
+
+    /** Round 4 C-100: after a recording, the trail takes GPS back only when the last change is a move of the last 30 minutes. */
+    fun resumeAfterRecording(last: DoingMark, now: Long): Boolean = last.what != Doing.STILL && now - last.t <= 30 * 60_000L
+
     /** A rough way of moving from speed alone, only where activity recognition said nothing. */
     fun guess(mps: Double): Doing = when {
         mps < 2.3 -> Doing.WALK
@@ -104,15 +141,19 @@ object TrailMath {
         return out to dropped
     }
 
-    /** Legs: broken at gaps over 3 minutes and where activity recognition saw a change of way. */
+    /**
+     * Legs: broken at gaps over 3 minutes and where activity recognition saw a change of way. Round 7 C-173: a leg's metres
+     * by the recording's own rule (TrackMath.anchors: a fix counts once it is 4 m, or 80 % of its accuracy, from the last
+     * counted one, a glitch left out), so the GPS jitter of a stop, and the 2 to 5 minutes the trail runs on after one, add
+     * nothing, and "That day" agrees with Workouts' "by GPS" for the same walk.
+     */
     fun legs(pts: List<Pt>, marks: List<DoingMark>): List<Leg> {
         if (pts.size < 2) return emptyList()
         val out = ArrayList<Leg>()
         var a = 0
         fun close(b: Int) {
             if (b - a < 1) return
-            var m = 0.0
-            for (i in a + 1..b) m += TrackMath.dist(pts[i - 1], pts[i])
+            val m = TrackMath.anchors(pts.subList(a, b + 1)).lastOrNull()?.d ?: 0.0
             val secs = (pts[b].t - pts[a].t) / 1000
             val said = modeAt(marks, pts[a].t + (pts[b].t - pts[a].t) / 2)?.takeIf { it != Doing.STILL }
             val mode = said ?: guess(if (secs > 0) m / secs else 0.0)
@@ -144,14 +185,14 @@ object TrailMath {
         }
     }
 
-    fun day(date: LocalDate, raw: List<Pt>, marks: List<DoingMark>, m: Minutes?, zone: ZoneId): DayTrail {
+    fun day(date: LocalDate, raw: List<Pt>, marks: List<DoingMark>, m: Minutes?, zone: ZoneId, stay: List<Pt> = emptyList()): DayTrail {
         val (kept, dropped) = clean(raw, marks)
         val live = kept.count { it.bpm != null }
         val pts = fillBpm(kept, m, date.atStartOfDay(zone).toInstant().toEpochMilli())
         val legs = legs(pts, marks)
         val km = HashMap<Doing, Double>()
         for (l in legs) km[l.mode] = (km[l.mode] ?: 0.0) + l.metres / 1000
-        return DayTrail(date, pts, legs, stops(pts, legs), km, legs.sumOf { it.secs }, live, pts.count { it.bpm != null } - live, dropped)
+        return DayTrail(date, pts, legs, stops(pts, legs), km, legs.sumOf { it.secs }, live, pts.count { it.bpm != null } - live, dropped, stay.sortedBy { it.t })
     }
 
     // ------------------------------------------------------------ D17 GPX
@@ -179,6 +220,18 @@ object TrailMath {
 // ---------------------------------------------------------------- D6 places, D7 commute, D23 door-step calm
 
 enum class PlaceKind(val label: String) { HOME("Home"), WORK("Work"), GYM("Gym"), OTHER("Place") }
+
+/** Round 6 C-131: the arrival nudge a stop for stillness at a named place brings (title, text, what a tap opens), if any. */
+object Arrival {
+    fun nudge(kind: PlaceKind, hour: Int): Triple<String, String, String>? = when {
+        kind == PlaceKind.GYM -> Triple("At the gym", "Tap to open Air Live's map and record.", Nudges.OPEN_MAP)
+        kind == PlaceKind.HOME && (hour >= 20 || hour < 3) -> Triple("Home for the night", "Tap to start the bedroom check: SLEEP > Phone at night.", Nudges.OPEN_PHONE)
+        else -> null
+    }
+
+    /** The day's trail is on and not paused (the arrival nudges are the trail's). */
+    fun trailOn(cfg: TrailCfg, now: Long): Boolean = cfg.on && now >= cfg.pausedUntil
+}
 
 /** A place you named: its centre and kind. Kept in the app's private files. */
 data class Place(val id: Int, val lat: Double, val lon: Double, val kind: PlaceKind) {
@@ -216,11 +269,21 @@ data class Commute(val date: LocalDate, val leave: Long, val arrive: Long, val t
 object PlaceMath {
     const val R = 150.0
 
-    /** The stays of a day: before the first leg, between legs (stops) and after the last, up to [upto]. */
+    /**
+     * The stays of a day: before the first leg, between legs (stops) and after the last, up to [upto]; 5.1 A2: merged with
+     * the day's still fixes ([StayMath.merge]), so a still day has its places too.
+     */
     fun stays(d: DayTrail, zone: ZoneId, upto: Long): List<Stay> {
-        if (d.legs.isEmpty()) return emptyList()
         val s0 = d.date.atStartOfDay(zone).toInstant().toEpochMilli()
         val s1 = min(upto, d.date.plusDays(1).atStartOfDay(zone).toInstant().toEpochMilli())
+        val legStays = legStays(d, s0, s1)
+        if (d.stayPts.isEmpty()) return legStays
+        return StayMath.merge(legStays, d.legs.map { it.start..it.end }, d.stayPts, s0, s1)
+    }
+
+    /** The stays the legs alone give (before the first, between, after the last). */
+    private fun legStays(d: DayTrail, s0: Long, s1: Long): List<Stay> {
+        if (d.legs.isEmpty()) return emptyList()
         val out = ArrayList<Stay>()
         val f = d.pts[d.legs.first().from]
         if (d.legs.first().start - s0 >= TrailMath.STOP_MS) out += Stay(f.lat, f.lon, s0, d.legs.first().start)
@@ -392,7 +455,22 @@ object Sky {
 
 object AutoWorkout {
     /** D9: a leg on foot or by bike of 5+ minutes at walking speed or more (1 m/s average) is a workout. */
-    fun of(d: DayTrail): List<Leg> = d.legs.filter { it.mode in setOf(Doing.WALK, Doing.RUN, Doing.BIKE) && it.secs >= 300 && it.metres / it.secs >= 1.0 }
+    fun of(d: DayTrail): List<Leg> = d.legs.filter { passes(it.mode, it.secs, it.metres) }
+
+    /**
+     * Round 5 P-81, round 6: THE list of workouts that started themselves: one run, one record, so an auto workout over a band
+     * workout ([bandWs]) or a recording ([sessions], [running]) is not listed again. TrailCtl and the shot samples call this.
+     */
+    fun shown(days: List<DayTrail>, sessions: List<SessionMeta>, running: Long?, bandWs: List<Workout>): List<AutoRun> =
+        days.flatMap { d -> of(d).map { l -> d to l } }.filter { (_, l) ->
+            !AutoRecMachine.overlaps(sessions, l.start, l.end, running) && bandWs.none { w -> w.start.toEpochMilli() < l.end && w.end.toEpochMilli() > l.start }
+        }.map { (d, l) -> val p = d.legPts(l); AutoRun(d.date, l.start, l.end, l.mode, l.metres, p.mapNotNull { it.bpm }.takeIf { it.size >= 5 }?.average()?.toInt(), if (l.mode == Doing.BIKE) null else Height.flatPace(p)) }
+            .sortedByDescending { it.start }
+
+    /** D9's rule, also the keep rule of a recording that started by itself (4.15.2 AutoRec: its average speed over its
+     *  [movingSecs], so auto-paused stops at crossings do not drag a walk under 1 m/s). */
+    fun passes(mode: Doing, secs: Long, metres: Double, movingSecs: Long = secs): Boolean =
+        mode in setOf(Doing.WALK, Doing.RUN, Doing.BIKE) && secs >= 300 && movingSecs > 0 && metres / movingSecs >= 1.0
 }
 
 // ---------------------------------------------------------------- D12 height, D22 slope-adjusted pace
@@ -409,15 +487,7 @@ object Height {
         if (pts.size < 2) return emptyList()
         val dist = DoubleArray(pts.size)
         for (i in 1 until pts.size) dist[i] = dist[i - 1] + TrackMath.dist(pts[i - 1], pts[i])
-        val p = hpa.sortedBy { it.first }
-        fun hpaAt(t: Long): Float? {
-            if (p.isEmpty()) return null
-            var lo = 0
-            var hi = p.size - 1
-            while (lo < hi) { val mid = (lo + hi) / 2; if (p[mid].first < t) lo = mid + 1 else hi = mid }
-            return p[lo].takeIf { abs(it.first - t) <= 30_000 }?.second
-        }
-        val baro = pts.map { hpaAt(it.t)?.let(::baro) }
+        val baro = baroOf(pts, hpa)
         if (baro.count { it != null } >= pts.size / 2) {
             val both = pts.indices.filter { baro[it] != null && pts[it].alt != null }
             val off = if (both.isNotEmpty()) both.map { pts[it].alt!! - baro[it]!! }.sorted()[both.size / 2] else 0.0
@@ -430,6 +500,25 @@ object Height {
         val avg = med.indices.map { i -> med.subList(max(0, i - 4), min(med.size, i + 5)).average() }
         return idx.indices.map { dist[idx[it]] / 1000 to avg[it] }
     }
+
+    /** The barometric height at each point (a reading within 30 s), else null. */
+    private fun baroOf(pts: List<Pt>, hpa: List<Pair<Long, Float>>): List<Double?> {
+        val p = hpa.sortedBy { it.first }
+        fun hpaAt(t: Long): Float? {
+            if (p.isEmpty()) return null
+            var lo = 0
+            var hi = p.size - 1
+            while (lo < hi) { val mid = (lo + hi) / 2; if (p[mid].first < t) lo = mid + 1 else hi = mid }
+            // the nearest reading on either side
+            val near = listOfNotNull(p.getOrNull(lo), p.getOrNull(lo - 1)).minByOrNull { abs(it.first - t) } ?: return null
+            return near.takeIf { abs(it.first - t) <= 30_000 }?.second
+        }
+        return pts.map { hpaAt(it.t)?.let(::baro) }
+    }
+
+    /** C-17: the barometer covers at least half the route's points (then its climb is used). */
+    fun baroCovers(pts: List<Pt>, hpa: List<Pair<Long, Float>>): Boolean =
+        pts.size >= 2 && baroOf(pts, hpa).count { it != null } >= pts.size / 2
 
     /** Metres climbed: a rise counts once it passes 3 m over the last low, so leftover wobble adds nothing. */
     fun climb(prof: List<Pair<Double, Double>>): Double {
@@ -450,11 +539,24 @@ object Height {
         return 155.4 * g.pow(5) - 30.4 * g.pow(4) - 43.3 * g.pow(3) + 46.3 * g * g + 19.5 * g + 3.6
     }
 
-    /** D22: pace (s per km) as if flat: each 100 m piece's time divided by its cost against the flat cost. */
+    /**
+     * D22: pace (s per km) as if flat: each 100 m piece's time divided by its cost against the flat cost. Round 5 P-92: on
+     * moving time, as the moving pace beside it (Track.stats' rule: the time between two counted fixes, at most 20 s
+     * apart), so on a hilly route the as-if-flat pace is never slower than the real one only because it counted the stops.
+     */
     fun flatPace(pts: List<Pt>, prof: List<Pair<Double, Double>> = profile(pts, emptyList())): Double? {
         if (pts.size < 2 || prof.size < 2) return null
         val dist = DoubleArray(pts.size)
         for (i in 1 until pts.size) dist[i] = dist[i - 1] + TrackMath.dist(pts[i - 1], pts[i])
+        // moving ms up to each fix: Track's counted fixes (TrackMath.anchors), a gap over 20 s between two of them is a stop
+        val mov = LongArray(pts.size)
+        val anc = TrackMath.anchors(pts)
+        for (k in 1 until anc.size) {
+            val dt = anc[k].t - anc[k - 1].t
+            val add = if (dt in 1..MOVING_STEP_MS) dt else 0L
+            mov[anc[k].i] = mov[anc[k - 1].i] + add
+        }
+        for (i in 1 until pts.size) if (mov[i] == 0L) mov[i] = mov[i - 1]
         fun altAt(km: Double): Double {
             val j = prof.indexOfFirst { it.first >= km }
             return when {
@@ -468,7 +570,7 @@ object Height {
         for (i in 1 until pts.size) {
             if (dist[i] - dist[i0] < 100 && i < pts.size - 1) continue
             val d = dist[i] - dist[i0]
-            val dt = (pts[i].t - pts[i0].t) / 1000.0
+            val dt = (mov[i] - mov[i0]) / 1000.0
             if (d > 20 && dt > 0 && pts[i].t - pts[i0].t < TrailMath.GAP_MS) {
                 val grade = (altAt(dist[i] / 1000) - altAt(dist[i0] / 1000)) / d
                 flatSecs += dt * cost(0.0) / cost(grade)
@@ -478,6 +580,9 @@ object Height {
         }
         return if (metres >= 200) flatSecs / metres * 1000 else null
     }
+
+    /** Round 5 P-92: a step between two counted fixes is moving time up to 20 s (Track.stats' rule). */
+    const val MOVING_STEP_MS = 20_000L
 }
 
 // ---------------------------------------------------------------- D13 daylight
@@ -512,14 +617,15 @@ object Sun {
 // ---------------------------------------------------------------- D14 weather
 
 /** D14: one reading for a place (rounded to about 1 km): temperature, humidity, UV and the air quality index (US AQI). */
-data class Wx(val t: Long, val tempC: Double?, val humidity: Double?, val uv: Double?, val aqi: Double?, val tMax: Double?) {
-    fun line() = listOf(t, tempC ?: "", humidity ?: "", uv ?: "", aqi ?: "", tMax ?: "").joinToString(",")
+data class Wx(val t: Long, val tempC: Double?, val humidity: Double?, val uv: Double?, val aqi: Double?, val tMax: Double?, val rain: Double? = null) {
+    /** 4.2 G15: [rain] = rain falling now (mm in the last hour, Open-Meteo's "precipitation"). */
+    fun line() = listOf(t, tempC ?: "", humidity ?: "", uv ?: "", aqi ?: "", tMax ?: "", rain ?: "").joinToString(",")
 
     companion object {
         fun parse(s: String): Wx? {
             val p = s.trim().split(',')
             if (p.size < 6) return null
-            return p[0].toLongOrNull()?.let { Wx(it, p[1].toDoubleOrNull(), p[2].toDoubleOrNull(), p[3].toDoubleOrNull(), p[4].toDoubleOrNull(), p[5].toDoubleOrNull()) }
+            return p[0].toLongOrNull()?.let { Wx(it, p[1].toDoubleOrNull(), p[2].toDoubleOrNull(), p[3].toDoubleOrNull(), p[4].toDoubleOrNull(), p[5].toDoubleOrNull(), p.getOrNull(6)?.toDoubleOrNull()) }
         }
     }
 }
@@ -529,7 +635,7 @@ object Weather {
     fun round(v: Double) = String.format(Locale.US, "%.2f", v)
 
     fun url(lat: Double, lon: Double) =
-        "https://api.open-meteo.com/v1/forecast?latitude=${round(lat)}&longitude=${round(lon)}&current=temperature_2m,relative_humidity_2m,uv_index&daily=temperature_2m_max&forecast_days=1&timezone=auto"
+        "https://api.open-meteo.com/v1/forecast?latitude=${round(lat)}&longitude=${round(lon)}&current=temperature_2m,relative_humidity_2m,uv_index,precipitation&daily=temperature_2m_max&forecast_days=1&timezone=auto"
 
     fun airUrl(lat: Double, lon: Double) =
         "https://air-quality-api.open-meteo.com/v1/air-quality?latitude=${round(lat)}&longitude=${round(lon)}&current=us_aqi"
@@ -541,10 +647,33 @@ object Weather {
         return v.toDoubleOrNull()
     }
 
+    /**
+     * 5.2 B5 (T9): the same free forecast service, asked for the last [PressureMath.WX_PAST_H] hours' pressure corrected to
+     * the sea (pressure_msl), times in UTC seconds.
+     */
+    fun pressureUrl(lat: Double, lon: Double) =
+        "https://api.open-meteo.com/v1/forecast?latitude=${round(lat)}&longitude=${round(lon)}&hourly=pressure_msl" +
+            "&past_hours=${PressureMath.WX_PAST_H}&forecast_hours=1&timeformat=unixtime&timezone=GMT"
+
+    /** 5.2 B5: the hours of a [pressureUrl] reply with a value in range (hours with no value left out). */
+    fun pressure(json: String): List<Hpa> {
+        val b = Regex("\"hourly\"\\s*:\\s*\\{([^}]*)\\}").find(json)?.groupValues?.get(1) ?: return emptyList()
+        val ts = Regex("\"time\"\\s*:\\s*\\[([^\\]]*)\\]").find(b)?.groupValues?.get(1) ?: return emptyList()
+        val vs = Regex("\"pressure_msl\"\\s*:\\s*\\[([^\\]]*)\\]").find(b)?.groupValues?.get(1) ?: return emptyList()
+        val t = ts.split(',').map { it.trim().toLongOrNull() }
+        val v = vs.split(',').map { it.trim().toDoubleOrNull() }
+        return t.indices.mapNotNull { k ->
+            val a = t[k] ?: return@mapNotNull null
+            val h = v.getOrNull(k) ?: return@mapNotNull null
+            if (h in PressureMath.VALID) Hpa(a * 1000, h) else null
+        }
+    }
+
     fun parse(t: Long, forecast: String?, air: String?): Wx? {
         val w = Wx(
             t, forecast?.let { num(it, "current", "temperature_2m") }, forecast?.let { num(it, "current", "relative_humidity_2m") },
             forecast?.let { num(it, "current", "uv_index") }, air?.let { num(it, "current", "us_aqi") }, forecast?.let { num(it, "daily", "temperature_2m_max") },
+            forecast?.let { num(it, "current", "precipitation") },
         )
         return if (w.tempC == null && w.aqi == null) null else w
     }

@@ -13,21 +13,32 @@ android {
         applicationId = "app.small.airlive"
         minSdk = 26
         targetSdk = 36
-        versionCode = 14
-        versionName = "4.0"
+        versionCode = 40
+        versionName = "6.0.0"
+        // 4.14 Z3: true in every build that may go online; the zero-network build below sets it false
+        buildConfigField("boolean", "NET", "true")
     }
 
     buildTypes {
         release {
             isMinifyEnabled = true
             isShrinkResources = true
-            proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"))
+            proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"), "proguard-rules.pro")
             // Signed with the debug key so anyone can build and install it; use your own key to distribute.
             signingConfig = signingConfigs.getByName("debug")
         }
+        // 4.14 Z3: the zero-network build, a second download with no INTERNET permission at all (src/offline/AndroidManifest.xml
+        // removes it, the libraries' too); maps, weather, AI insights and every other online part are absent in it
+        // (BuildConfig.NET = false). Same app id and signing key, so it installs over the normal build and keeps the data.
+        create("offline") {
+            initWith(getByName("release"))
+            buildConfigField("boolean", "NET", "false")
+            versionNameSuffix = "-offline"
+            matchingFallbacks += listOf("release")
+        }
     }
 
-    buildFeatures { compose = true }
+    buildFeatures { compose = true; buildConfig = true }
     compileOptions {
         sourceCompatibility = JavaVersion.VERSION_17
         targetCompatibility = JavaVersion.VERSION_17
@@ -55,6 +66,8 @@ dependencies {
     // 4.0 CLEAR: Material 3 components (navigation bar, switch, segmented buttons) and Material Symbols icons; R8 keeps only the icons used
     implementation("androidx.compose.material3:material3")
     implementation("androidx.compose.material:material-icons-extended")
+    // 4.1 L2 band buzz: the Golden Gate Kotlin bindings (Apache-2.0, kept in com/fitbit/goldengate/bindings) use RxJava 2 (their Timber calls go to the no-op timber/log/Timber.kt)
+    implementation("io.reactivex.rxjava2:rxjava:2.2.21")
     implementation("androidx.lifecycle:lifecycle-runtime-ktx:2.9.4")
     implementation("androidx.health.connect:connect-client:1.1.0")
     // 3.0 C3: what the wearer is doing now (Activity Recognition Transition API, free; falls back to speed + motion without Play services)
@@ -64,6 +77,11 @@ dependencies {
     // 3.4 M9: the frame meter (JankStats); M7: the app's own baseline profile installed on first start (a sideloaded APK gets no Play cloud profile)
     implementation("androidx.metrics:metrics-performance:1.0.0")
     implementation("androidx.profileinstaller:profileinstaller:1.4.0")
+    // 4.10 D24 offline map pack: Mapsforge (LGPL-3.0) reads one region file and draws its tiles on the phone; it brings its
+    // map reader and androidsvg 1.4 (Apache-2.0, the theme's symbols). Jars before R8: map-android 95 KB, map 387 KB, core
+    // 76 KB, map-reader 34 KB, themes 220 KB (the default theme and its patterns), androidsvg 219 KB.
+    implementation("org.mapsforge:mapsforge-map-android:0.25.0")
+    implementation("org.mapsforge:mapsforge-themes:0.25.0")
 
     testImplementation("junit:junit:4.13.2")
 }

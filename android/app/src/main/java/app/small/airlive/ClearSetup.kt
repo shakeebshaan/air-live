@@ -145,7 +145,7 @@ fun SetupOverview(s: UiState) {
         T("Air Live needs these to show everything from your band and your phone. One tap asks for all of them; a few need a quick trip to Settings, and Air Live shows you exactly where.", AirType.body)
         PermGroups(snap, setupMode = true)
         Spacer(Modifier.height(16.dp))
-        Note("Nothing leaves your phone. Change any of these later in Settings > Permissions.")
+        Note(SetupWords.stays(NetGate.on) + " Change any of these later in Settings > Permissions.")
     } else StepFrame(foot = {
         val n = picked.size
         FilledButton(if (n == 0) "Choose at least one" else "Allow the $n chosen", modifier = Modifier.fillMaxWidth()) {
@@ -425,6 +425,10 @@ fun PermissionsScreen(s: UiState) {
             }
             PermGroups(snap, setupMode = false, onTurnOn = { a.setup(SetupCmd.TurnOn(it)) })
         }
+        // 4.6 Y1: what recording with the screen off needs, and a real 2-minute screen-off test
+        ReliabilitySection(s)
+        // 5.1.2: the maker's auto-start page (phones that stop background apps)
+        AutoStartSection(s)
     }
 }
 
@@ -433,3 +437,10 @@ fun allOn(sdk: Int, hc: Set<String> = setOf("hc")): PermSnapshot = PermSnapshot(
     sdk = sdk, granted = Perm.entries.flatMap { it.runtime }.toSet(), hcWanted = hc, hcGranted = hc, usage = true, battery = true,
 )
 
+/** P-4 (critic round 1): the Setup page's privacy line, true for each build (the offline build has no INTERNET at all). */
+internal object SetupWords {
+    fun stays(net: Boolean): String =
+        if (net) "Your health data stays on this phone. Map tiles load while a map is shown; anything else that goes out " +
+            "(a safety text, the weather, AI, a backup) is a switch you turn on, listed in Settings > Privacy and licences."
+        else "Nothing leaves this phone except a safety text you set up."
+}

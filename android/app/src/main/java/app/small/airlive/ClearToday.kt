@@ -59,18 +59,20 @@ import kotlin.math.roundToInt
  */
 
 /** Every Heart detail id this file and ClearHeart.kt draw (IA.md 3). Quick log is an action card with no screen. */
-val HEART_IDS = setOf("readiness", "live", "history", "hrv", "stress", "recovery", "fitness", "alerts", "context")
+val HEART_IDS = setOf("readiness", "live", "zones", "history", "hrv", "stress", "recovery", "fitness", "alerts", "context", "heartgraph")
 
 @Composable
 fun HeartDetail(id: String, s: UiState) = when (id) {
     "readiness" -> ReadinessScreen(s)
-    "live" -> LiveScreen(s)
+    "live" -> RlHeartNowScreen(s) // 6.0 C-89: one now page (Live heart); the old Heart now is reachable from nowhere
+    "zones" -> ZonesScreen(s)
     "history" -> NumberDetail("rest", s)
     "hrv" -> HrvScreen(s)
     "stress" -> StressScreen(s)
     "recovery" -> RecoveryScreen(s)
     "fitness" -> FitnessScreen(s)
     "alerts" -> AlertsScreen(s)
+    "heartgraph" -> HeartGraphScreen(s)
     else -> ContextScreen(s)
 }
 
@@ -81,15 +83,23 @@ fun HeartDetail(id: String, s: UiState) = when (id) {
 @ReadOnlyComposable
 internal fun heartNowAt(s: UiState): Instant = s.hist.past?.day?.readAt ?: Instant.now(LocalClock.current)
 
-/** The day the screens show (a past day's date while one is open). */
+/** The day the screens show (a past day's date while one is open; 4.13 V10: else the day you are living, DayClock). */
 @Composable
 @ReadOnlyComposable
-internal fun heartToday(s: UiState): LocalDate = s.hist.past?.date ?: LocalDate.now(LocalClock.current)
+internal fun heartToday(s: UiState): LocalDate = s.hist.past?.date ?: DayClock.today(LocalClock.current)
 
 internal val heartZone: ZoneId get() = ZoneId.systemDefault()
 
-/** The live link has a reading now (and no past day is open). */
-internal fun heartLive(s: UiState): Boolean = !s.past && s.connected && s.bpm != null
+/** 6.0 C-51: a beat older than this is not "now". */
+internal const val LIVE_STALE_S = 5
+
+/**
+ * A live reading on show (and no past day is open): the band linked, or (4.6 Y6) the simulated source running, with a
+ * beat under [LIVE_STALE_S] seconds old and the band not reporting it is off the skin (6.0 C-51: an old bpm is never
+ * shown as live while the link holds with no beats, or the band lies on the table).
+ */
+internal fun heartLive(s: UiState): Boolean =
+    !s.past && (s.connected || s.out.guard.sim) && s.bpm != null && s.hrStaleS < LIVE_STALE_S && s.contact != false
 
 /** "Mon 16 Nov" against the app's clock (the year only when it is not this one). */
 @Composable
@@ -116,13 +126,8 @@ internal fun readinessWords(ad: Advice?, r: Readiness?): Pair<String, String>? {
     }
 }
 
-/** The readiness pill: an off day is Watch whatever the score. */
-internal fun readinessPill(r: Readiness, off: Boolean): Pair<Tone, String> = when {
-    off -> Tone.WATCH to "Watch"
-    r.label == "READY" -> Tone.GOOD to "Good"
-    r.label == "STEADY" -> Tone.NEUTRAL to "Steady"
-    else -> Tone.WATCH to "Low"
-}
+/** The readiness pill: round 6 P-94: the one verdict's word (ReadyWords), never Good / Low beside another call. */
+internal fun readinessPill(r: Readiness, off: Boolean, ad: Advice? = null): Pair<Tone, String> = ReadyWords.pill(r, off, ad)
 
 /** The stress score's pill (higher = handling it better). */
 internal fun stressPill(score: Int): Pair<Tone, String> = when {
@@ -168,6 +173,8 @@ internal fun HeartStat(label: String, value: String, modifier: Modifier = Modifi
 
 @Composable
 fun TodayTab(s: UiState) {
+    // 5.0: REDLINE's Today is the race-day board (RedlineToday.kt); the cards stay one row away
+    if (LookNow.redline) { RlTodayTab(s); return }
     val ins = s.insight
     val health = needs("readiness", s)
     val r = ins?.readiness?.takeIf { health == null }
@@ -176,20 +183,114 @@ fun TodayTab(s: UiState) {
     val headline = when {
         words != null -> words.first
         health != null -> "Turn on Health Connect to see your day"
-        s.day?.steps != null -> "${Fmt.count(s.day!!.steps!!)} steps so far"
+        StepsNow.steps(s, today, heartZone) != null -> "${Fmt.count(StepsNow.steps(s, today, heartZone)!!)} steps so far" // 6.0 C-56
         s.history == null && (ins == null || ins.days == 0) -> "Welcome. Your first numbers arrive tonight"
         else -> "Your day so far"
     }
     val sub = heartDate(today) + if (r != null) " · based on last night" else ""
-    TabScreen(0, s, headline, sub) {
-        ReadinessCard(s)
-        if (!s.past) HeartNowCard(s, onToday = true)
-        StepsCard(s)
-        LastNightCard(s)
-        if (!s.past) { MoveCard(s); MeetingCard(s) }
-        WeekCard(s)
-        OnThisDayCard(s)
-        if (!s.past) QuickLogCard(s)
+    // 4.5 U1: the headline is the number furthest from its usual (the Today board's), else the readiness call
+    val h = if (s.past) null else todayHeadline(s, LocalClock.current.millis())
+    TabScreen(0, s, h?.first ?: headline, h?.second ?: sub) {
+        // 4.5 V6 pin board, U13 moments of the day: the Today board orders the cards. 4.13 U12: a second view of Today as
+        // four questions (the switch on top; the cards stay the default view). 5.2 G-c, G26: Body weather on Today (off by
+        // default) puts this morning's sky above them
+        TodaySky(s)
+        if (TodayViewSwitch(s)) FourQuestions(s) else TodayCards(s)
+    }
+}
+
+/**
+ * 4.5: every Today card by its id, in the default order, with the name the pin board (V6, Settings > Today layout)
+ * shows. A contextual card draws nothing when it does not apply (a past day hides the live ones).
+ */
+val TODAY_CARDS: List<Pair<String, String>> = listOf(
+    "sharing" to "Share heart rate check",
+    "readiness" to "Readiness",
+    "heartnow" to "Heart now",
+    "dashboard" to "Everything dashboard",
+    "promise" to "Today's promise",
+    "floor" to "Your floor",
+    "experiment" to "Experiment",
+    "steps" to "Steps",
+    "pace" to "Pace against your usual",
+    "lastnight" to "Last night",
+    "firsthour" to "Your first hour",
+    // 5.2 B1: T13 the look-alike morning, N8 the day after an event (both lead the morning, U13)
+    "lookalike" to "Last time you looked like this",
+    "aftermath" to "After yesterday",
+    "effort" to "Workout advice",
+    "workout" to "Workout result",
+    "games" to "Games",
+    "move" to "Move reminder",
+    "closegap" to "Close today's gap",
+    "meeting" to "Next meeting",
+    "besthour" to "Best hour to go out",
+    "bestslot" to "Best slot today",
+    "fact" to "Fact of the day",
+    "dayssince" to "Days since",
+    "week" to "Your week",
+    "weekcatch" to "Week catch-up",
+    "moved" to "What moved this month",
+    "onthisday" to "On this day",
+    "year" to "Your year",
+    "spikes" to "Unexplained spikes",
+    "daysentence" to "Your day in one line",
+    "sleepop" to "Tonight's sleep",
+    "datacheck" to "Tonight's data check",
+    "quicklog" to "Quick log",
+    "ai" to "AI insights",
+    "checkup" to "Check-up day",
+)
+
+/** 4.5: one Today card by its id ([TODAY_CARDS]). */
+@Composable
+fun TodayCard(id: String, s: UiState) {
+    when (id) {
+        "readiness" -> GuessOrReadiness(s) { ReadinessCard(s) }
+        "heartnow" -> if (!s.past) HeartNowCard(s, onToday = true)
+        "steps" -> StepsCard(s)
+        "lastnight" -> LastNightCard(s)
+        "move" -> if (!s.past) MoveCard(s)
+        "meeting" -> if (!s.past) MeetingCard(s)
+        "week" -> WeekCard(s)
+        "onthisday" -> OnThisDayCard(s)
+        // 4.13 V4: on the first days of a month only
+        "moved" -> if (!s.past) MovedMonthTodayCard(s)
+        "quicklog" -> if (!s.past) QuickLogCard(s)
+        "ai" -> if (!s.past) AiTodayCard(s)
+        // 4.11 U8: on the month's check-up day only
+        "checkup" -> if (!s.past) CheckupTodayCard(s)
+        // 4.5, fork E: the evening and the band
+        "sharing" -> if (!s.past) ShareGuardCard(s)
+        "sleepop" -> if (!s.past) SleepOpportunityCard(s)
+        "datacheck" -> if (!s.past) DataCheckCard(s)
+        // 4.5, fork T: the Today board
+        "fact" -> if (!s.past) FactCard(s)
+        "year" -> if (!s.past) YearCard(s)
+        "effort" -> if (!s.past) EffortCard(s)
+        "workout" -> if (!s.past) WorkoutResultCard(s)
+        "daysentence" -> if (!s.past) DaySentenceCard(s)
+        // 4.5, fork P: the day's plans
+        "promise" -> if (!s.past) PromiseCard(s)
+        "floor" -> if (!s.past) FloorCard(s)
+        "besthour" -> if (!s.past) BestHourCard(s)
+        "bestslot" -> if (!s.past) BestSlotCard(s)
+        "dayssince" -> if (!s.past) DaysSinceCard(s)
+        "spikes" -> if (!s.past) SpikesCard(s)
+        // 4.7, fork X: the running experiment (N1, N2), on Sundays the offers (N4)
+        "experiment" -> if (!s.past) ExperimentTodayCard(s)
+        // 4.8, fork M: R11 close today's gap (evenings)
+        "closegap" -> if (!s.past) CloseGapTodayCard(s)
+        // 4.9, fork H: T15 your first hour (mornings)
+        "firsthour" -> if (!s.past) FirstHourTodayCard(s)
+        // 5.2 B1: T13 mornings (ClearPulse.kt), N8 the day after an event (ClearAftermath.kt)
+        "lookalike" -> if (!s.past) LookAlikeTodayCard(s)
+        "aftermath" -> if (!s.past) AfterTodayCard(s)
+        // 4.14b: X22 the dashboard (fork E), X11-X13 pace and X15 the week (fork C), the day games (fork B)
+        "dashboard" -> if (!s.past) DashTodayCard(s)
+        "pace" -> if (!s.past) PaceTodayCard(s)
+        "weekcatch" -> if (!s.past) WeekCatchTodayCard(s)
+        "games" -> if (!s.past) GamesTodayCard(s)
     }
 }
 
@@ -211,7 +312,7 @@ private fun ReadinessCard(s: UiState) {
     val from = r?.date?.takeIf { it != today }?.let { "From ${heartDate(it)} · " } ?: ""
     SummaryCard(
         Icons.Rounded.Bolt, "Readiness", r?.score?.toString(),
-        status = r?.let { readinessPill(it, ins?.offDay != null) },
+        status = r?.let { readinessPill(it, ins?.offDay != null, ins?.advice) },
         line = from + (if (ins?.offDay != null) "Off-day signs this morning. " else "") + (words?.second ?: ""),
         lineTone = if (ins?.offDay != null) Tone.WATCH else null,
         state = state,
@@ -228,7 +329,8 @@ private fun HeartNowCard(s: UiState, onToday: Boolean) {
     val need = needs("live", s)
     val state = when {
         need != null && !s.connected -> CardState.Needs(need)
-        !s.connected || bpm == null -> CardState.NoReading
+        // 6.0 C-51: an old or off-the-skin reading is no reading
+        !heartLive(s) -> CardState.NoReading
         else -> CardState.Normal
     }
     val zoneLine = bpm?.let { b -> z?.let { "Zone ${it.zoneOf(b)} · ${ZONE_WORDS[it.zoneOf(b)]}".replace("Zone 0 · ", "") } }
@@ -244,27 +346,36 @@ private fun HeartNowCard(s: UiState, onToday: Boolean) {
     ) { nav.open("live") }
 }
 
+/** G24: the Steps goal bar, on the Today card and in the Steps page header. */
+internal const val GROW_STEPS = "grow:steps-goal"
+
 @Composable
 private fun StepsCard(s: UiState) {
     val nav = LocalNav.current
     val h = s.day
-    val goal = 10_000
+    val goal = stepGoal(s)
     val need = needs("steps", s)
-    val steps = h?.steps
-    val fc = s.insight?.forecast?.takeIf { !s.past }
+    // Round 5 C-97: the number MOVE shows (the phone's steps added where they are higher), not the band's alone
+    val steps = StepsNow.steps(s, heartToday(s), LocalClock.current.zone)
+    val fc = StepsNow.forecastOf(s, heartToday(s), LocalClock.current.zone, goal) // round 6 C-97 / C-129: the forecast MOVE shows
     val state = when {
         need != null -> CardState.Needs(need)
         h == null && s.hcError != null -> CardState.Error()
         steps == null -> CardState.Empty("Wear your band; your steps show here after it syncs.")
         else -> CardState.Normal
     }
-    val line = listOfNotNull(
+    // 4.6 W2: a tagged day pauses the goal
+    val pause = DayTags.goalPause(heartToday(s), s.out.tags.tags)
+    val line = if (pause != null) listOfNotNull(pause, h?.distanceM?.let { Fmt.dist(it) }).joinToString(" · ") else listOfNotNull(
         "of ${Fmt.count(goal)}",
         if (fc != null && steps != null && steps < goal) "on pace for ${Fmt.count(fc.projected)}" else h?.distanceM?.let { Fmt.dist(it) },
     ).joinToString(" · ")
     SummaryCard(
         Icons.AutoMirrored.Rounded.DirectionsWalk, "Steps", steps?.let { Fmt.count(it) }, "steps",
-        line = line, progress = steps?.let { it.toFloat() / goal }, progressDone = (steps ?: 0) >= goal, state = state,
+        line = line, progress = if (pause != null) null else steps?.let { it.toFloat() / goal }, progressDone = pause == null && (steps ?: 0) >= goal, state = state,
+        // 4.5 W8: "Fresh as of 14:05" when the band's newest synced record is old
+        source = if (s.past) null else freshAsOf(s, LocalClock.current.millis()),
+        grow = GROW_STEPS,
     ) { nav.open("steps") }
 }
 
@@ -285,6 +396,7 @@ private fun LastNightCard(s: UiState) {
         Icons.Rounded.Bedtime, "Last night", asleep?.let { Fmt.dur(it) },
         status = sc?.let { if (it.score >= 75) Tone.GOOD to "Good" else if (it.score >= 55) Tone.NEUTRAL to "Fair" else Tone.WATCH to "Watch" },
         line = listOfNotNull("asleep", span, sc?.let { "score ${it.score}" }).joinToString(" · "),
+        source = if (s.past) null else freshAsOf(s, LocalClock.current.millis()),
         state = state,
     ) { nav.open("night") }
 }
@@ -331,13 +443,20 @@ private fun WeekCard(s: UiState) {
     val st = ins.story ?: return
     val dow = ins.today.dayOfWeek
     if (dow != DayOfWeek.SUNDAY && dow != DayOfWeek.MONDAY) return
-    val week = ins.year.filter { !it.date.isBefore(st.from) && !it.date.isAfter(st.to) && it.steps != null }
-    if (week.isEmpty()) return
-    val over = week.count { (it.steps ?: 0) >= 10_000 }
+    // Round 5 C-97: the story's own count: merged steps, each day at its own goal, today once it reaches it
+    val zone = LocalClock.current.zone
+    val today = ins.today
+    val open = if (s.past) null else today
+    val by = GoalDays.steps(s, ins.year, open, zone)
+    val goalOf = stepGoalOf(s)
+    val days = (0L..6L).map { st.from.plusDays(it) }
+    if (days.none { !it.isAfter(today) && by[it] != null }) return
+    val (over, counted) = GoalDays.count(by, days, today, open, goalOf)
+    val goals = days.filter { !it.isAfter(today) }.map(goalOf)
     val burn = s.burn.ins?.week?.takeIf { dow == DayOfWeek.MONDAY }
-    val line = "days over 10,000 steps" + if (dow == DayOfWeek.SUNDAY) " · weekly story ready" else
+    val line = "days " + GoalDays.atGoal(goals) + if (dow == DayOfWeek.SUNDAY) " · weekly story ready" else
         " last week · fat-loss week ready" + (burn?.burnMin?.let { " · ${Fmt.dur(it)} in your fat-burn band" } ?: "")
-    SummaryCard(Icons.Rounded.DateRange, "Your week", "$over of ${week.size}", line = line) { nav.open("week") }
+    SummaryCard(Icons.Rounded.DateRange, "Your week", "$over of $counted", line = line) { nav.open("week") }
 }
 
 /** Contextual: only when a month or a year ago has data. */
@@ -355,19 +474,27 @@ private fun OnThisDayCard(s: UiState) {
 
 /** The Quick log action card (E16, PHONE-11, -12): each chip logs with the time; no detail screen. */
 @OptIn(ExperimentalLayoutApi::class)
+/**
+ * Round 6 C-150: the Quick log taps of [day] by DayClock's day (as Undo counts them), so a tap at 01:00 with the day
+ * ending at 04:00 counts on the day you are living, never on the calendar date's.
+ */
+internal fun tapsOn(habits: List<Pair<Long, String>>, day: LocalDate, zone: ZoneId, end: Int = DayClock.endMin): List<Pair<Long, String>> =
+    habits.filter { DayClock.dayOfMs(it.first, zone, end) == day }
+
 @Composable
 private fun QuickLogCard(s: UiState) {
     val a = LocalActs.current
     val p = s.phone
     val today = heartToday(s)
-    val todays = p.habits.filter { Instant.ofEpochMilli(it.first).atZone(heartZone).toLocalDate() == today }
+    val todays = tapsOn(p.habits, today, heartZone)
     val mood = todays.lastOrNull { it.second.startsWith("mood") }?.second?.removePrefix("mood")?.toIntOrNull()
     Column(Modifier.fillMaxWidth().heightIn(min = 112.dp).clip(Radius.card).background(air.surface).padding(16.dp)) {
         Row(verticalAlignment = Alignment.CenterVertically) {
             Icon(Icons.Rounded.EditNote, null, Modifier.size(24.dp), tint = air.text2)
             Spacer(Modifier.width(8.dp))
             T("Quick log", AirType.titleS, Modifier.weight(1f).semantics { heading() })
-            if (p.habits.isNotEmpty()) TextButton("Undo") { a.phone(PhoneCmd.UndoHabit) }
+            // 6.0 C-138: Undo only while the day you are living has a tap to take back
+            if (PhoneMath.undoToday(p.habits, DayClock.today(LocalClock.current), heartZone) != null) TextButton("Undo") { a.phone(PhoneCmd.UndoHabit) }
         }
         Note(if (todays.isEmpty()) "A tap logs it with the time. It feeds What helps your sleep." else "${todays.size} logged today. A tap logs it with the time.")
         Spacer(Modifier.height(8.dp))
@@ -377,6 +504,12 @@ private fun QuickLogCard(s: UiState) {
                 LogChip(label, n, "$label, logged $n ${if (n == 1) "time" else "times"} today. Double tap to log.") { a.phone(PhoneCmd.Habit(k)) }
             }
         }
+        // 4.7 N9: the log buttons you added yourself
+        OwnLogChips(s)
+        // 4.8 R7 craving, R12 doses due today
+        FoodLogChips(s)
+        // 4.13 V7: a short note on today (shows as a dot on every chart)
+        NoteQuickRow(s)
         Spacer(Modifier.height(8.dp))
         T("Mood", AirType.label, color = air.text2)
         FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -385,6 +518,8 @@ private fun QuickLogCard(s: UiState) {
                 LogChip("$i $word", if (mood == i) 1 else 0, "Mood $i of 5, $word" + (if (mood == i) ", chosen today" else "") + ". Double tap to log.", count = false) { a.phone(PhoneCmd.Habit("mood$i")) }
             }
         }
+        // round 7 P-118: the morning ratings log this morning's mood too (rateActs: one input, both stores); it says so
+        todayGuess(s)?.takeIf { it.ready == mood }?.let { g -> Note("From your morning ratings: you felt ${g.ready} of 5") }
     }
 }
 
@@ -411,25 +546,23 @@ private fun LogChip(text: String, n: Int, talk: String, count: Boolean = true, o
 
 @Composable
 fun HeartTab(s: UiState) {
-    val bpm = s.bpm
-    val rest = s.day?.restingHr?.takeIf { needs("history", s) == null }
-    val band = s.insight?.bands?.get(Kind.RESTING_HR)
-    val restLine = rest?.let { r -> "Resting $r bpm" + (band?.let { ", " + Fmt.vsUsual(r.toDouble(), it.lo, it.hi) } ?: "") }
-    val headline = when {
-        heartLive(s) && bpm != null -> "$bpm bpm now" + (heartZoneWord(s.zones, bpm)?.let { ", ${it.lowercase()}" } ?: "")
-        restLine != null -> restLine
-        else -> "Your heart"
-    }
-    val sub = if (heartLive(s) && restLine != null) "$restLine this morning" else "From your band · ${heartDate(heartToday(s))}"
-    TabScreen(1, s, headline, sub) {
-        if (!s.past) HeartNowCard(s, onToday = false)
-        RestingCard(s)
-        HrvCard(s)
-        StressCard(s)
-        RecoveryCard(s)
-        FitnessCard(s)
-        AlertsCard(s)
-        ContextCard(s)
+    // 4.15.3 (user ask, 13 Dec "Very clutered ... rewamp the entire"): the live panel says the bpm, so no headline sentence;
+    // the old cards' screens stay where they were, reached from the tiles and rows (ClearHeartHome.kt)
+    if (LookNow.redline) TabScreen(1, s, "", null, bar = rlHeartBar(s)) { RlHeartHome(s) }
+    else TabScreen(1, s, "", null) { HeartHome(s) }
+}
+
+/** 4.1a: the all-day graph on the Heart tab, under Heart now. */
+@Composable
+private fun HeartAllDay(s: UiState) {
+    val nav = LocalNav.current
+    Column(Modifier.fillMaxWidth()) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            T("Heart all day", AirType.titleM, Modifier.weight(1f).semantics { heading() })
+            IconTarget(Icons.Rounded.Info, "How it is worked out") { nav.info(dayHeartInfo(s)) }
+        }
+        Spacer(Modifier.height(8.dp))
+        DayHeartCard(s)
     }
 }
 
@@ -437,13 +570,14 @@ fun HeartTab(s: UiState) {
 private fun RestingCard(s: UiState) {
     val nav = LocalNav.current
     val rest = s.day?.restingHr
-    val band = s.insight?.bands?.get(Kind.RESTING_HR)
+    // 5.2 row 16 (P-16): the one usual (YourUsual.rest), as the Heart tab, Trends and the headline judge it
+    val vs = YourUsual.rest(s)
     val need = needs("history", s)
     SummaryCard(
         Icons.Rounded.FavoriteBorder, "Resting heart rate", rest?.toString(), "bpm",
-        status = if (rest != null && band != null) toneOf(rest.toDouble(), band.lo, band.hi, false) to toneWord(rest.toDouble(), band.lo, band.hi, false) else null,
-        line = rest?.let { r -> band?.let { Fmt.vsUsual(r.toDouble(), it.lo, it.hi) } ?: if (s.past) "from your band that morning" else "from your band this morning" },
-        lineTone = if (rest != null && band != null) toneOf(rest.toDouble(), band.lo, band.hi, false) else null,
+        status = vs?.let { it.tone to it.word },
+        line = rest?.let { vs?.line ?: if (s.past) "from your band that morning" else "from your band this morning" },
+        lineTone = vs?.tone,
         spark = s.insight?.year?.takeLast(30)?.map { it.rest },
         state = when {
             need != null -> CardState.Needs(need)
@@ -456,7 +590,8 @@ private fun RestingCard(s: UiState) {
 @Composable
 private fun HrvCard(s: UiState) {
     val nav = LocalNav.current
-    val v = s.day?.hrvMs
+    // round 7 C-155: the band's HRV only when its own row is last night's (never an older night's as "last night")
+    val v = s.day?.let { d -> if (s.past) d.hrvMs else HeartFacts.onNight(d.hrvMs, d.hrvEnd, heartToday(s), d.sleepStart?.let { a -> d.sleepEnd?.let { e -> Sleep(a, e, 0) } }, heartZone) }
     val hs = s.insight?.hrvStatus
     val w = hs?.let { hrvStatusWords(it) }
     val need = needs("hrv", s)
@@ -532,7 +667,7 @@ private fun FitnessCard(s: UiState) {
     SummaryCard(
         Icons.AutoMirrored.Rounded.DirectionsRun, "Fitness", vo2?.let { Fmt.num(it, 1) }, "VO2 max",
         line = listOfNotNull(
-            f?.fitAge?.let { "fitness age $it" } ?: if (s.age == null) "fitness age needs your age" else null,
+            f?.fitAge?.let { fitAgeWords(it) } ?: if (s.age == null) "fitness age needs your age" else null,
             f?.vo2Per30?.let { "${Fmt.change(it, 1)} in 30 days" },
         ).joinToString(" · ").ifEmpty { null },
         source = "From your band",
@@ -552,7 +687,7 @@ private fun AlertsCard(s: UiState) {
     val need = needs("alerts", s)
     val today = heartToday(s)
     val cue = s.burn.cue?.takeIf { it.first in setOf(Cue.HIGH_STILL, Cue.LOW, Cue.LEFT_ZONE) && Instant.ofEpochMilli(it.second).atZone(heartZone).toLocalDate() == today }
-    val coach = s.age?.takeIf { s.burn.coachOn }?.let { "zone coach ${Fmt.range(s.burn.band.lo(it), s.burn.band.hi(it))}" }
+    val coach = s.age?.takeIf { s.burn.coachOn }?.let { "zone coach ${Fmt.range(s.burn.band.lo(it, s.zones?.max), s.burn.band.hi(it, s.zones?.max))}" }
     SummaryCard(
         Icons.Rounded.NotificationsActive, "Heart alerts", if (c.on) "On" else "Off",
         line = listOfNotNull(cue?.let { "last alert ${heartClock(it.second)}" } ?: "no alert today", coach).joinToString(" · "),

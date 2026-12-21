@@ -44,6 +44,17 @@ class BandHistoryTest {
         assertEquals(432, d.sleepMin); assertEquals(at(6), d.sleepEnd)
         assertEquals(61, d.restingHr); assertEquals(42.5, d.hrvMs!!, 1e-9); assertEquals(96.0, d.spo2!!, 1e-9)
         assertNull(d.steps)
+        // round 7 C-155: each newest value carries its row's end, and stands for a night only when the row is that night's
+        assertEquals(at(5), d.hrvEnd); assertEquals(at(5), d.spo2End)
+        val z = java.time.ZoneOffset.ofHoursMinutes(5, 30)
+        val night = Sleep(at(-2), at(6), 432)
+        val lastNight = DayClock.dayOf(at(6), z, 0)
+        assertEquals(42.5, HeartFacts.onNight(d.hrvMs, d.hrvEnd, lastNight, night, z)!!, 1e-9)
+        // the band wrote no HRV for last night: the newest row is the night before's (44 ms), never last night's value
+        val older = BandHistory.summarize(rows.filter { it.kind != Kind.HRV } + HcRow(Kind.HRV, band, at(-22), at(-22), 44.0), day, now)
+        assertEquals(44.0, older.hrvMs!!, 1e-9)
+        assertEquals(at(-22), older.hrvEnd)
+        assertNull(HeartFacts.onNight(older.hrvMs, older.hrvEnd, lastNight, night, z))
     }
 
     @Test fun otherSensorsStagesOfLatestNightOnly() {
@@ -90,10 +101,11 @@ class BandHistoryTest {
             HcRow(Kind.HEART_RATE, band, m(11).plusSeconds(15), m(11).plusSeconds(15), 80.0), // a 10 min gap: the median stays 5 s
             HcRow(Kind.SLEEP, band, at(-30), at(-22), 400.0),
             HcRow(Kind.LIGHT, band, at(-29), at(-28), 60.0), // the night before: not on the timeline
-            HcRow(Kind.SLEEP, band, at(-8), at(-1), 360.0),
-            HcRow(Kind.AWAKE, band, at(-2), at(-1), 60.0),
-            HcRow(Kind.DEEP, band, at(-7), at(-6), 60.0),
-            HcRow(Kind.REM, band, at(-3), at(-2), 60.0),
+            // the night ends today, at 02:00 = now (critic C-29: a sleep that ended yesterday is never last night)
+            HcRow(Kind.SLEEP, band, at(-5), at(2), 360.0),
+            HcRow(Kind.AWAKE, band, at(1), at(2), 60.0),
+            HcRow(Kind.DEEP, band, at(-4), at(-3), 60.0),
+            HcRow(Kind.REM, band, at(0), at(1), 60.0),
         )
         val d = BandHistory.summarize(rows, day, now)
         assertEquals(listOf(70, 50, 0, 0, 0, 0, 30, 0, 0, 0, 0, 0), d.stepBins)
@@ -101,7 +113,7 @@ class BandHistoryTest {
         assertEquals(600L, d.grainS[Kind.STEPS]) // records of 10, 10 and 1 min: median 10 min
         assertEquals(5L, d.grainS[Kind.HEART_RATE])
         assertNull(d.grainS[Kind.SPO2])
-        assertEquals(at(-8), d.sleepStart)
+        assertEquals(at(-5), d.sleepStart)
         assertEquals(listOf(Kind.DEEP, Kind.REM, Kind.AWAKE), d.stages.map { it.kind })
     }
 
@@ -165,6 +177,21 @@ class BandHistoryTest {
     @Test fun noStagesWhenTheNightHasNone() {
         val d = BandHistory.summarize(listOf(HcRow(Kind.SLEEP, band, at(-2), at(6), 432.0)), day, now, unsupported = setOf(Kind.SKIN_TEMP))
         assertNull(d.deepMin); assertNull(d.remMin); assertNull(d.skinTempDeltaC); assertEquals(setOf(Kind.SKIN_TEMP), d.unsupported)
+    }
+
+    /** 4.2c: calories per hour and floors per minute for the lanes, the band's rows only. */
+    @Test fun keepsCaloriesPerHourAndFloorsPerMinute() {
+        val rows = listOf(
+            HcRow(Kind.STEPS, band, at(1), at(2), 100.0),
+            HcRow(Kind.TOTAL_KCAL, band, at(1), at(3), 200.0),
+            HcRow(Kind.FLOORS, band, at(2), at(2).plusSeconds(120), 2.0),
+            HcRow(Kind.TOTAL_KCAL, phone, at(1), at(2), 999.0),
+        )
+        val d = BandHistory.summarize(rows, day, now)
+        assertEquals(100f, d.kcalHour!![1], 0.01f); assertEquals(100f, d.kcalHour!![2], 0.01f)
+        assertEquals(true, d.kcalHour!![0].isNaN())
+        assertEquals(2, d.floorMin!!.sum()); assertEquals(1, d.floorMin!![120]); assertEquals(1, d.floorMin!![121])
+        assertNull(BandHistory.summarize(listOf(HcRow(Kind.STEPS, band, at(1), at(2), 1.0)), day, now).kcalHour)
     }
 
     @Test fun noBandDataMeansNoSource() {

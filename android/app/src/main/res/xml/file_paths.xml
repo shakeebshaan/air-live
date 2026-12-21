@@ -1,4 +1,7 @@
 <?xml version="1.0" encoding="utf-8"?>
+<!-- C-7: only the app's private folders are shared (a recording, a share-sheet copy, an export), never Android/data -->
 <paths>
-    <external-files-path name="logs" path="." />
+    <files-path name="rec" path="rec/" />
+    <files-path name="share" path="share/" />
+    <files-path name="export" path="export/" />
 </paths>

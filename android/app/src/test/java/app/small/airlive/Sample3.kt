@@ -65,7 +65,8 @@ object Sample3 {
     private val hrMin: List<Int?> = List(19 * 60 + 30) { i ->
         when {
             i < 7 * 60 + 5 -> 53 + (noise(i) * 6).toInt()
-            i < 7 * 60 + 50 -> 98 + (noise(i) * 12).toInt()
+            // round 6 P-107 (1): Sunday's morning walk is the band minutes' 10:00-11:10 (Sample31), in the marks and the trail too
+            i in 10 * 60 until 11 * 60 + 10 -> 98 + (noise(i) * 12).toInt()
             i in 18 * 60 until 18 * 60 + 40 -> run[((i - 18 * 60) * 60).coerceAtMost(run.size - 1)].bpm
             i in 13 * 60 until 13 * 60 + 30 -> 92 + (noise(i) * 10).toInt()
             noise(i + 900) < 0.04f -> null
@@ -75,8 +76,8 @@ object Sample3 {
     val history = Sample.history.copy(hrMin = hrMin, stepsNewest = Sample.now.minusSeconds(9 * 60))
 
     val marks = listOf(
-        DoingMark(at(-1, 0), Doing.STILL, 'g'), DoingMark(at(7, 10), Doing.WALK, 'g'), DoingMark(at(7, 52), Doing.STILL, 'g'),
-        DoingMark(at(8, 30), Doing.VEHICLE, 'g'), DoingMark(at(9, 5), Doing.WALK, 'g'), DoingMark(at(9, 22), Doing.STILL, 'g'),
+        // round 6 P-107 (1): one morning walk, 10:00-11:10, as the band's minutes, the lanes and the trail have it (no Sunday drive)
+        DoingMark(at(-1, 0), Doing.STILL, 'g'), DoingMark(at(10, 0), Doing.WALK, 'g'), DoingMark(at(11, 10), Doing.STILL, 'g'),
         DoingMark(at(13, 0), Doing.WALK, 'g'), DoingMark(at(13, 32), Doing.STILL, 'g'), DoingMark(at(17, 52), Doing.WALK, 'g'),
         DoingMark(at(18, 0), Doing.RUN, 'g'), DoingMark(at(18, 41), Doing.WALK, 'g'), DoingMark(at(18, 52), Doing.STILL, 'g'),
         DoingMark(at(19, 12), Doing.WALK, 'g'),

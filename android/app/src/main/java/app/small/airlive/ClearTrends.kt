@@ -5,6 +5,7 @@ import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -23,7 +24,7 @@ import androidx.compose.material.icons.rounded.CalendarViewWeek
 import androidx.compose.material.icons.rounded.ChevronLeft
 import androidx.compose.material.icons.rounded.ChevronRight
 import androidx.compose.material.icons.rounded.DateRange
-import androidx.compose.material.icons.rounded.EmojiEvents
+import androidx.compose.material.icons.rounded.Timeline
 import androidx.compose.material.icons.rounded.Event
 import androidx.compose.material.icons.rounded.GridOn
 import androidx.compose.material.icons.rounded.Landscape
@@ -72,7 +73,7 @@ val TRENDS_IDS = setOf("week", "numbers", "records", "year", "clock", "weekgrid"
 // ---------------------------------------------------------------- the 25 numbers (TRENDS-04, -05)
 
 /** One number of Your numbers: its value, the vs-usual line, a status, 30 days for the sparkline. */
-private class TrRow(val key: String, val name: String, val value: String?, val line: String, val tone: Tone?, val spark: List<Double?>?, val record: Boolean = false)
+internal class TrRow(val key: String, val name: String, val value: String?, val line: String, val tone: Tone?, val spark: List<Double?>?, val record: Boolean = false)
 
 private val TR_MOVE = setOf("steps", "distance", "kcal", "beats")
 /** Numbers that add up through the day: today's is not over, so the newest full day is shown. */
@@ -99,9 +100,15 @@ private fun trName(def: SeriesDef): String = when (def.key) {
     else -> def.name
 }
 
-private fun trRows(ins: Ins, need: Int, age: Int?): Map<String, TrRow> {
+internal fun trRows(ins: Ins, need: Int, age: Int?, weighs: List<Weigh>? = null): Map<String, TrRow> {
     val by = ins.year.associateBy { it.date }
-    return Metrics.all.associate { def -> def.key to (def.ofDay?.let { trDayRow(def, it, by, ins.today) } ?: trScoreRow(def, ins, need, age)) }
+    // round 6 C-102: weight from the merged weigh-ins (typed ones too, a typed one winning its day), as Weight's Latest
+    val wDay = weighs?.let { BurnMath.dayWeighs(it) }
+    val byW = if (wDay == null) by else (by.keys + wDay.keys).associateWith { d -> by[d] ?: DayRec(d) }
+    return Metrics.all.associate { def ->
+        val f = def.ofDay?.let { f -> if (def.key == "weight" && wDay != null) { r: DayRec -> wDay[r.date]?.kg ?: f(r) } else f }
+        def.key to (f?.let { trDayRow(def, it, if (def.key == "weight") byW else by, ins.today) } ?: trScoreRow(def, ins, need, age))
+    }
 }
 
 private fun trDayRow(def: SeriesDef, f: (DayRec) -> Double?, by: Map<LocalDate, DayRec>, today: LocalDate): TrRow {
@@ -134,28 +141,32 @@ private fun trDayRow(def: SeriesDef, f: (DayRec) -> Double?, by: Map<LocalDate, 
             return TrRow(def.key, name, value, if (lowest) "lowest in 90 days" else "highest in 90 days", if (good) Tone.GOOD else Tone.WATCH, spark, true)
         }
     }
-    val u = slUsualOf((1L..30L).mapNotNull { v(d.minusDays(it)) })
+    // 4.6 W2: tagged days are left out of the usual; 5.2 row 16 (P-16): the one usual (YourUsual), judged as the row writes it
+    val skip = DayTags.now.keys
+    val u = YourUsual.of(d, skip) { v(it) }?.let { it.lo to it.hi }
         ?: return TrRow(def.key, name, value, "not enough days yet for your usual", null, spark)
-    return TrRow(def.key, name, value, slVs(def, x, u), toneOf(x, u.first, u.second, def.up), spark)
+    return TrRow(def.key, name, value, slVs(def, x, u), toneOf(x, u.first, u.second, def.up, YourUsual.step(def)), spark)
 }
 
 private fun trScoreRow(def: SeriesDef, ins: Ins, need: Int, age: Int?): TrRow {
     val today = ins.today
     val y = ins.year
     val name = trName(def)
-    fun series(fn: (LocalDate) -> Double?): List<Double?> = (59 downTo 0).map { fn(today.minusDays(it.toLong())) }
+    val skip = DayTags.now.keys
+    // 4.6 W2: a tagged day's score stays out of the 30 days that make the usual
+    fun series(fn: (LocalDate) -> Double?): List<Double?> = (59 downTo 0).map { k -> today.minusDays(k.toLong()).let { d -> if (k > 0 && d in skip) null else fn(d) } }
     fun of(latest: Double?, ser: List<Double?>?, empty: String, plain: String = ""): TrRow {
         if (latest == null) return TrRow(def.key, name, null, empty, null, null)
         val value = slValue(def, latest)
         if (ser == null) return TrRow(def.key, name, value, plain, null, null)
         val spark = trSpark(ser.takeLast(30))
         val u = slUsualOf(ser.subList(29, 59).filterNotNull()) ?: return TrRow(def.key, name, value, "not enough days yet for your usual", null, spark)
-        return TrRow(def.key, name, value, slVs(def, latest, u), toneOf(latest, u.first, u.second, def.up), spark)
+        return TrRow(def.key, name, value, slVs(def, latest, u), toneOf(latest, u.first, u.second, def.up, YourUsual.step(def)), spark)
     }
     return when (def.key) {
-        "readiness" -> of(ins.readiness?.score?.toDouble(), series { Insights.readiness(y, it, need)?.score?.toDouble() }, "needs 7 nights of your band's data")
+        "readiness" -> of(ins.readiness?.score?.toDouble(), series { Insights.readiness(y, it, need, skip)?.score?.toDouble() }, "needs 7 nights of your band's data")
         "debt" -> of(ins.debt?.owed?.toDouble(), series { Insights.debt(y, it, need)?.owed?.toDouble() }, "needs 3 nights in the last 14")
-        "hrv7" -> of(ins.hrvStatus?.avg7, series { Insights.hrvStatus(y, it)?.avg7 }, "needs 5 of the last 7 nights")
+        "hrv7" -> of(ins.hrvStatus?.avg7, series { Insights.hrvStatus(y, it, skip)?.avg7 }, "needs 5 of the last 7 nights")
         "fitAge" -> of(ins.fitness?.fitAge?.toDouble(), series { Insights.fitness(y, it, age)?.fitAge?.toDouble() }, "needs your age and the band's VO2 max")
         "sleepScore" -> of(ins.sleepScore?.score?.toDouble(), null, "shows the morning after a night with your band", "last night, out of 100")
         "stressScore" -> of(ins.stressScore?.score?.toDouble(), null, "needs 7 days of your band's data", "today · higher = handling it better")
@@ -185,17 +196,27 @@ private fun TrNumberRow(r: TrRow, side: Boolean) {
 
 @Composable
 fun TrendsTab(s: UiState) {
+    // 5.0: REDLINE's Trends is the 30-day board (RedlineTrends.kt); these cards stay one row away
+    if (LookNow.redline) { RlTrendsTab(s); return }
     val ins = s.insight
     val today = slToday(s)
     val age = s.age
-    val rows = remember(ins, s.sleepNeed, age) { ins?.let { trRows(it, s.sleepNeed, age) } }
+    val rows = remember(ins, s.sleepNeed, age, s.burn.ins?.weight) { ins?.let { trRows(it, s.sleepNeed, age, s.burn.ins?.weight?.weighs) } }
     val miss = needs("numbers", s)
     val head = when {
         miss != null -> "Turn on Health Connect to see your trends"
         rows == null -> "Reading your band's days…"
         else -> trHeadline(rows)
     }
-    TabScreen(4, s, head, if (miss != null) "Your band's days reach Air Live through Health Connect" else "Each number against your own usual") {
+    TabScreen(4, s, head, if (miss != null) "Your band's days reach Air Live through Health Connect" else "Each number against your own usual") { TrendsCards(s, rows, today) }
+}
+
+/** The Trends tab's cards (also REDLINE's "All Trends cards" screen, [rows] = null there: worked out here). */
+@Composable
+internal fun ColumnScope.TrendsCards(s: UiState, given: Map<String, TrRow>? = null, today: LocalDate = slToday(s)) {
+        val ins = s.insight
+        val age = s.age
+        val rows = given ?: remember(ins, s.sleepNeed, age, s.burn.ins?.weight) { ins?.let { trRows(it, s.sleepNeed, age, s.burn.ins?.weight?.weighs) } }
         TrWeekCard(s, today)
         TrNumbersCard(s, rows)
         TrRecordsCard(s)
@@ -205,7 +226,28 @@ fun TrendsTab(s: UiState) {
         TrCompareCard(s)
         TrDayCard(s)
         TrBigCard(s, today)
-    }
+        // 4.7: experiments (N1-N5), reading tools (N6, N7, V1, V2), after effects (N8)
+        ExperimentsTrendsCard(s)
+        BeforeAfterCard(s)
+        SweetSpotsCard(s)
+        FindDaysCard(s)
+        TwoNumbersCard(s)
+        AfterEffectsCard(s)
+        // 4.9: T15 your first hour against how the day goes on
+        FirstHourTrendsCard(s)
+        // 4.10: T1 office days against home days, T9 air pressure and how you feel
+        DayKindTrendsCard(s)
+        PressureTrendsCard(s)
+        // 4.11: O16 blood tests, O12 the doctor sheet
+        BloodTestsTrendsCard(s)
+        DoctorSheetTrendsCard(s)
+        // 4.13: V8 saved chart views, V9 your own numbers, V7 your day notes (search)
+        SavedViewsTrendsCard(s)
+        OwnNumbersTrendsCard(s)
+        NotesTrendsCard(s)
+        // 4.14b: X17 pattern cards and the way into X18-X21 (fork D), X16 on-par streaks (fork C)
+        PatternsTrendsCard(s)
+        OnParTrendsCard(s)
 }
 
 /** Needs, still reading, or null (the card has its data or says when it fills). */
@@ -216,11 +258,15 @@ private fun TrWeekCard(s: UiState, today: LocalDate) {
     val nav = LocalNav.current
     val ins = s.insight
     val st = ins?.story
-    val week = st?.let { w -> ins.year.filter { !it.date.isBefore(w.from) && !it.date.isAfter(w.to) && it.steps != null } }.orEmpty()
+    // round 5 C-77: the week's merged steps, each day at its own goal (GoalDays, as Records' run)
+    val zone = LocalClock.current.zone
+    val by = if (ins == null) emptyMap() else GoalDays.steps(s, ins.year, if (s.past) null else today, zone)
+    val goalOf = stepGoalOf(s)
+    val week = st?.let { w -> by.keys.filter { !it.isBefore(w.from) && !it.isAfter(w.to) } }.orEmpty()
     val monday = today.with(TemporalAdjusters.previousOrSame(DayOfWeek.MONDAY))
     val soFar = ins?.year?.count { !it.date.isBefore(monday) && !it.date.isAfter(today) } ?: 0
     val state = trBase("week", s) ?: if (st == null || week.isEmpty()) CardState.Empty("Your week fills in after 4 days with your band · $soFar so far") else null
-    val over = week.count { (it.steps ?: 0) >= 10_000 }
+    val over = week.count { GoalDays.met(by[it], goalOf(it)) }
     val ready = when (today.dayOfWeek) {
         DayOfWeek.SUNDAY -> "weekly story ready"
         DayOfWeek.MONDAY -> "fat-loss week ready"
@@ -228,7 +274,7 @@ private fun TrWeekCard(s: UiState, today: LocalDate) {
     }
     SummaryCard(
         Icons.Rounded.DateRange, "Your week", "$over", "of ${week.size} days",
-        line = "over 10,000 steps · $ready", state = state ?: CardState.Normal,
+        line = "${GoalDays.atGoal(week.map(goalOf))} · $ready", state = state ?: CardState.Normal,
     ) { nav.open("week") }
 }
 
@@ -271,11 +317,12 @@ private fun TrRecordsCard(s: UiState) {
     val state = trBase("records", s) ?: if (r == null) CardState.Empty("Needs 3 days kept · ${s.insight?.days ?: 0} so far") else null
     val (value, line) = when {
         r == null -> null to null
-        r.current > 0 -> "${r.current}" to "of 8,000+ steps in a row" + if (r.streak?.third == r.current) " · your longest" else ""
-        r.streak != null -> "${r.streak.third}" to "your longest run of 8,000+ steps · ${date(r.streak.first)} to ${date(r.streak.second)}"
-        else -> "0" to "no run of 8,000+ step days yet"
+        r.current > 0 -> "${r.current}" to (if (r.oneGoal) "of " else "at ") + GoalDays.runWhat(r) + " in a row" + (if (r.streak?.third == r.current) " · your longest" else "") +
+            (if (r.frozen > 0) " · frozen on ${r.frozen} tagged day${if (r.frozen == 1) "" else "s"}" else "")
+        r.streak != null -> "${r.streak.third}" to "your longest run of ${Fmt.count(r.goal)}+ steps · ${date(r.streak.first)} to ${date(r.streak.second)}"
+        else -> "0" to "no run of ${Fmt.count(r.goal)}+ step days yet"
     }
-    SummaryCard(Icons.Rounded.EmojiEvents, "Records and streaks", value, "days", line = line, state = state ?: CardState.Normal) { nav.open("records") }
+    SummaryCard(Icons.Rounded.Timeline, "Records and streaks", value, "days", line = line, state = state ?: CardState.Normal) { nav.open("records") }
 }
 
 @Composable
@@ -308,12 +355,16 @@ private fun trWeekday(i: Int, style: TextStyle = TextStyle.SHORT): String = DayO
 @Composable
 private fun TrWeekGridCard(s: UiState, today: LocalDate) {
     val nav = LocalNav.current
-    val w = s.insight?.week
-    val n = s.insight?.profiles?.keys?.count { it.isBefore(today) && !it.isBefore(today.minusDays(28)) } ?: 0
-    val state = trBase("weekgrid", s) ?: if (w == null) CardState.Empty("Needs 7 days with your band worn · $n so far") else null
+    // Round 5 C-116: one Week by hour page (Patterns' map) and one busiest hour, the same on every page that names it
+    val u = s.out.patterns
+    val b = Patterns.busiest(u)
+    val n = u.maps.firstOrNull { it.num == HourNum.STEPS }?.days ?: 0
+    val state = trBase("weekgrid", s) ?: if (b == null) CardState.Empty(
+        if (!u.ready) "Working out your week by hour…" else "Each hour needs ${Patterns.MIN_CELL} of the same weekday with your band · $n days so far",
+    ) else null
     SummaryCard(
-        Icons.Rounded.CalendarViewWeek, "Week by hour", w?.let { "${trWeekday(it.topDay)} ${Fmt.clock(it.topHour * 60)}" },
-        line = w?.let { "your busiest hour, over ${it.days} days" }, state = state ?: CardState.Normal,
+        Icons.Rounded.CalendarViewWeek, "Week by hour", b?.let { (_, t) -> "${trWeekday(t.first)} ${Fmt.clock(t.second * 60)}" },
+        line = b?.let { (m, _) -> "your busiest hour, the median of ${m.days} days" }, state = state ?: CardState.Normal,
     ) { nav.open("weekgrid") }
 }
 
@@ -336,7 +387,7 @@ private class TrYear(val km: Double, val climb: Double, val steps: Long, val day
 
 private fun trYear(ins: Ins, today: LocalDate): TrYear {
     val d = ins.year.filter { it.date.year == today.year && !it.date.isAfter(today) }
-    return TrYear(d.sumOf { it.distM ?: 0.0 } / 1000, d.sumOf { it.climbM ?: 0.0 }, d.sumOf { (it.steps ?: 0).toLong() }, d.size)
+    return TrYear(d.sumOf { it.distM ?: 0.0 } / 1000, d.sumOf { it.climbM ?: 0.0 }, d.sumOf { (it.stepsAll ?: 0).toLong() } /* round 6 C-149: merged */, d.size)
 }
 
 private const val TR_MARATHON = 42.195
@@ -362,7 +413,7 @@ fun TrendsDetail(id: String, s: UiState) = when (id) {
     "records" -> TrRecordsScreen(s)
     "year" -> TrYearScreen(s)
     "clock" -> TrClockScreen(s)
-    "weekgrid" -> TrWeekGridScreen(s)
+    "weekgrid" -> HoursScreen(s)
     "compare" -> TrCompareScreen(s)
     "day" -> TrDayScreen(s)
     else -> TrBigScreen(s)
@@ -375,7 +426,7 @@ private fun TrWeekScreen(s: UiState) {
     val today = slToday(s)
     val info = InfoText(
         what = "Your week in numbers: the weekly story (ready on Sundays) and the fat-loss week (ready on Mondays).",
-        how = "The story sets the newest Monday-to-Sunday week (on a Sunday: this week so far) against the week before: steps a day, sleep a night, resting heart rate and heart rate variability, its best day, its shortest night and one thing to try, picked from what slipped most. The fat-loss week counts the last full week's circuits, reps, move reminders answered, longest sitting, minutes in your fat-burn band, fasts, calorie gap and weight trend." +
+        how = "The story sets the last 7 finished days (the 7 WEEK shows) against the 7 before: steps a day, sleep a night, resting heart rate and heart rate variability, its best day, its shortest night and one thing to try, picked from what slipped most. Each number runs over WEEK's own 7 for it: steps over the finished days, sleep over the 7 nights to the newest night kept, resting heart rate and heart rate variability over the 7 mornings to this one. Each change is worked out from the two values as shown. The fat-loss week counts the same 7 days' circuits, reps, move reminders answered, longest sitting, minutes in your fat-burn band, fasts, calorie gap and weight trend." +
             (s.insight?.story?.let { " This story: ${Fmt.dayMonth(it.from)} to ${Fmt.dayMonth(it.to)}." } ?: ""),
         from = "Your band's days, your circuits and what you log; worked out by Air Live on this phone.",
         good = "Nothing here measures fat burned: the numbers are reps, minutes, the band's heart rate and what you log.",
@@ -383,6 +434,12 @@ private fun TrWeekScreen(s: UiState) {
     DetailScreen("Your week", info) {
         needs("week", s)?.let { NeedsBlock(it); return@DetailScreen }
         if (today.dayOfWeek == DayOfWeek.MONDAY) { TrFatLoss(s); TrStory(s, today) } else { TrStory(s, today); TrFatLoss(s) }
+        // 4.8 U7: four ticks against public guidelines
+        GuidelineWeekSection(s)
+        // 4.4 K3: this week's three challenges and the badges kept on this phone
+        WeeklyChallengesSection(s)
+        // 4.5 U11: your year
+        YourYearRow(s)
     }
 }
 
@@ -408,23 +465,44 @@ private fun TrStory(s: UiState, today: LocalDate) {
     val st = ins?.story
     Section("Weekly story") {
         if (st == null) {
-            val monday = today.with(TemporalAdjusters.previousOrSame(DayOfWeek.MONDAY))
-            val n = ins?.year?.count { !it.date.isBefore(monday) && !it.date.isAfter(today) } ?: 0
-            EmptyBlock(if (ins == null) "Reading your band's days…" else "Your weekly story needs 4 days of the week with your band · $n so far. It is ready on Sundays.")
+            val span = Week7.days(today, !s.past) // round 6 P-101: WEEK's 7 finished days
+            val n = ins?.year?.count { it.date in span } ?: 0
+            EmptyOrWait(if (ins == null) "Reading your band's days…" else "Your weekly story needs 4 of the last 7 days with your band · $n so far.")
             return@Section
         }
-        Note("${date(st.from)} to ${date(st.to)}" + (if (st.fresh) ", this week so far" else "") + ", against the week before.")
+        // round 7 C-169: sleep runs over WEEK's 7 nights (to the newest night kept), resting and HRV over its 7 mornings (to
+        // this one): their ends are named when they are later than the days', as WEEK's header names them
+        val nightsTo = RlWeekVs.nightRef(ins.year.associateBy { it.date }, today)
+        val later = listOfNotNull(("nights" to nightsTo).takeIf { nightsTo != st.to }, ("mornings" to today).takeIf { today != st.to })
+        val ends = when {
+            later.isEmpty() -> ""
+            later.size == 2 && nightsTo == today -> " · nights and mornings to ${date(today)}"
+            else -> " · " + later.joinToString(", ") { (w, d) -> "$w to ${date(d)}" }
+        }
+        Note("${date(st.from)} to ${date(st.to)}" + (if (st.fresh) ", this week so far" else "") + ", against the week before" + ends + ".")
         Spacer(Modifier.height(12.dp))
         var sel by remember { mutableStateOf<Int?>(null) }
-        val by = ins.year.associateBy { it.date }
+        // round 5 C-77: each day's merged steps (today's = MOVE's) at that day's own goal, as Records' run counts it;
+        // C-116: today is not over, so it counts only once it reaches its goal ("so far")
+        val zone = LocalClock.current.zone
+        val open = if (s.past) null else today
+        val by = remember(ins, s.phoneDays, s.history, open) { GoalDays.steps(s, ins.year, open, zone) }
+        val goalOf = stepGoalOf(s)
         val days = (0L..6L).map { st.from.plusDays(it) }
-        val vals = days.map { d -> if (d.isAfter(today)) null else by[d]?.steps?.toDouble() }
-        val prev = days.map { d -> by[d.minusDays(7)]?.steps?.toDouble() }
-        val over = vals.count { it != null && it >= 10_000 }
+        val vals = days.map { d -> if (d.isAfter(today)) null else by[d]?.toDouble() }
+        val prev = days.map { d -> by[d.minusDays(7)]?.toDouble() }
+        val goals = days.filter { !it.isAfter(today) }.map(goalOf)
+        // round 6 C-149: the Goal line at the days' own goal, never today's eased goal under days judged at another; when the
+        // days had different goals the line is the one most of them had, and says so
+        val goalN = goals.groupingBy { it }.eachCount()
+        val g = goalN.maxWithOrNull(compareBy({ it.value }, { it.key }))?.key ?: goalOf(today)
+        val (over, counted) = GoalDays.count(by, days, today, open, goalOf)
+        val todayOpen = open != null && open in days && !GoalDays.met(by[open], goalOf(open))
         val cd = ChartData(
             ChartKind.BARS, vals, days.map(date), dayTicks(days, today), "steps", { Fmt.count(it) + " steps" },
-            "Steps each day, ${date(st.from)} to ${date(st.to)}. $over of 7 days over 10,000. The week before as a dashed line.",
-            prev = prev, goal = 10_000.0, goalLabel = "Goal 10,000",
+            "Steps each day, ${date(st.from)} to ${date(st.to)}. $over of $counted days ${GoalDays.atGoal(goals)}" +
+                (if (todayOpen) ", today so far" else "") + ". The week before as a dashed line.",
+            prev = prev, goal = g.toDouble(), goalLabel = "Goal ${Fmt.count(g)}" + if (goalN.size > 1) " most days" else "",
         )
         Panel {
             AirChart(cd, sel, { sel = it })
@@ -437,10 +515,14 @@ private fun TrStory(s: UiState, today: LocalDate) {
                 if (i > 0) Divider()
                 val now = c.now
                 val before = c.before
-                val pct = if (now != null && before != null && before != 0.0) ((now - before) / abs(before) * 100) else null
+                // round 7 C-169: the % from the two values as the row shows them (each rounded as written), so 39 ms against
+                // 39 ms reads level, never "+2 %", and 57 bpm against 56 bpm reads +2 %
+                val a = now?.roundToInt()
+                val b = before?.roundToInt()
+                val pct = if (a != null && b != null && b != 0) Math.round((a - b) * 100.0 / abs(b)).toInt() else null
                 ListRow(
                     trChangeName(c.name),
-                    before?.let { "the week before: ${trChangeValue(c.name, it)}" + (pct?.let { p -> " · ${Fmt.change(p)} %" } ?: "") } ?: "no week before to compare",
+                    before?.let { "the week before: ${trChangeValue(c.name, it)}" + (pct?.let { p -> " · " + (if (p == 0) "level" else "${Fmt.change(p.toDouble())} %") } ?: "") } ?: "no week before to compare",
                     value = now?.let { trChangeValue(c.name, it) } ?: "–",
                 )
             }
@@ -454,7 +536,7 @@ private fun TrStory(s: UiState, today: LocalDate) {
         Panel {
             T("One thing to try", AirType.titleS)
             Spacer(Modifier.height(4.dp))
-            T(st.tip.replace(" %", " %"), AirType.body)
+            T(st.tip.replace(" %", " %"), AirType.body)
         }
     }
 }
@@ -485,7 +567,7 @@ private fun TrFatLoss(s: UiState) {
             TrCmp("Longest sitting", w.longestSit?.let { Fmt.dur(it) }, p?.longestSit?.let { Fmt.dur(it) }, cmp(w.longestSit, p?.longestSit, false)),
             TrCmp("Minutes in your fat-burn band", w.burnMin?.let { Fmt.dur(it) }, p?.burnMin?.let { Fmt.dur(it) }, cmp(w.burnMin, p?.burnMin, true)),
             TrCmp("Average fast", w.fastH?.let { Fmt.dur((it * 60).roundToInt()) }, p?.fastH?.let { Fmt.dur((it * 60).roundToInt()) }, null),
-            TrCmp("Calorie gap, the week (eaten − burned)", w.gap?.let { Fmt.change(it, 0, "kcal") }, p?.gap?.let { Fmt.change(it, 0, "kcal") }, cmp(w.gap, p?.gap, false)),
+            TrCmp("Calorie gap a day (eaten − burned)", w.gap?.let { Fmt.change(it, 0, "kcal") + " · ${w.gapDays} d" }, p?.gap?.let { Fmt.change(it, 0, "kcal") + " · ${p.gapDays} d" }, cmp(w.gap, p?.gap, false)),
             TrCmp("Weight trend", w.weight?.let { Fmt.kg(it) }, p?.weight?.let { Fmt.kg(it) }, null),
         )
         RowGroup {
@@ -505,7 +587,7 @@ private fun TrFatLoss(s: UiState) {
 private fun TrNumbersScreen(s: UiState) {
     val ins = s.insight
     val age = s.age
-    val rows = remember(ins, s.sleepNeed, age) { ins?.let { trRows(it, s.sleepNeed, age) } }
+    val rows = remember(ins, s.sleepNeed, age, s.burn.ins?.weight) { ins?.let { trRows(it, s.sleepNeed, age, s.burn.ins?.weight?.weighs) } }
     val judged = rows?.values?.filter { it.tone != null }.orEmpty()
     val info = InfoText(
         what = "Every number Air Live keeps a history of, each against your own usual.",
@@ -515,8 +597,12 @@ private fun TrNumbersScreen(s: UiState) {
     )
     DetailScreen("Your numbers", info) {
         needs("numbers", s)?.let { NeedsBlock(it); return@DetailScreen }
-        if (rows == null) { EmptyBlock(slWait(s).let { if (it is CardState.Error) it.text else "Reading your band's days…" }); return@DetailScreen }
+        if (rows == null) { EmptyOrWait(slWait(s).let { if (it is CardState.Error) it.text else "Reading your band's days…" }); return@DetailScreen }
         Note("Tap one for its whole history: ranges, a year earlier, every year.")
+        // 4.6 W7: a usual range that moved over 6 weeks
+        UsualMovedSection(s)
+        // 4.13 V4: what moved this month against last month
+        MovedMonthSection(s)
         for ((group, keys) in TR_GROUPS) Section(group) {
             RowGroup {
                 keys.mapNotNull { rows[it] }.forEachIndexed { i, r ->
@@ -525,6 +611,8 @@ private fun TrNumbersScreen(s: UiState) {
                 }
             }
         }
+        // 4.13 V9: your own numbers (a formula over the numbers above)
+        OwnNumbersSection(s)
     }
 }
 
@@ -536,17 +624,27 @@ private fun TrRecordsScreen(s: UiState) {
     val a = LocalActs.current
     val date = slDateFn()
     val ins = s.insight
-    val r = ins?.records
+    val zone = LocalClock.current.zone
+    // round 6 C-149: the header and streak rows from today's steps as MOVE has them now, as the calendar and milestones count
+    val live = ins?.let { GoalDays.recordsNow(s, it, zone) }
+    val r = live?.r ?: ins?.records
     val info = InfoText(
-        what = "Your best days of all the days kept on this phone, and your runs of 8,000+ step days.",
-        how = "Most steps counts full days (not today); longest sleep, lowest resting heart rate and highest heart rate variability count every day. A run counts days in a row with 8,000 steps or more; today joins once it reaches 8,000." +
+        what = "Your best days of all the days kept on this phone, and your runs of days at your step goal.",
+        how = "Most steps counts full days (not today); longest sleep, lowest resting heart rate and highest heart rate variability count every day. A run counts days in a row at their step goal or more: each day at its own week's goal (today's is ${Fmt.count(r?.goal ?: 10_000)}, the goal MOVE shows), on its steps with the phone's added, as MOVE counts them; today joins once it reaches it. A tagged day (sick, injured, travel, festival, band off) freezes a run: it neither breaks nor extends it." +
             (r?.let { " Now: ${it.current} days in a row, longest ${it.streak?.third ?: 0}, from ${it.days} days kept." } ?: ""),
         from = "Your band's days; counted by Air Live on this phone.",
     )
     DetailScreen("Records and streaks", info) {
         needs("records", s)?.let { NeedsBlock(it); return@DetailScreen }
-        if (r == null) { EmptyBlock(if (ins == null) "Reading your band's days…" else "Needs 3 days kept · ${ins.days} so far"); return@DetailScreen }
-        SlHeader("${r.current}", "days", null, "of 8,000+ steps in a row now", "Counted on this phone", info)
+        if (r == null) { EmptyOrWait(if (ins == null) "Reading your band's days…" else "Needs 3 days kept · ${ins.days} so far"); return@DetailScreen }
+        // round 5 C-77: the words from the run's own goals (one goal: "of 8,000+ steps"; several: "at your step goal")
+        SlHeader("${r.current}", "days", null, (if (r.oneGoal) "of ${GoalDays.runWhat(r)}" else "at ${GoalDays.runWhat(r)}") + " in a row now", "Counted on this phone", info)
+        // round 7 C-137: on the day a pin kept from before round 6 got its day, say once why the run may be shorter
+        val pinDay = DayClock.today(LocalClock.current)
+        PinGoal.note(s.out.pref(PinGoal.DATED), PinGoal.on(s.out.pref(PriceKeys.U6_PIN_STEPS), pinDay), PinGoal.on(s.out.pref(PriceKeys.U6_PIN_ACTIVE), pinDay), pinDay)?.let {
+            Spacer(Modifier.height(8.dp))
+            Note(it)
+        }
         // F15, YOU-11
         Section("Records") {
             RowGroup {
@@ -559,35 +657,43 @@ private fun TrRecordsScreen(s: UiState) {
                 ListRow("Highest heart rate variability", r.hrv?.first?.let(date) ?: "no reading yet", value = r.hrv?.second?.let { "${it.roundToInt()} ms" } ?: "–", chevron = true) { nav.open("number:hrv") }
             }
             Spacer(Modifier.height(8.dp))
-            Note("From ${r.days} days kept on this phone. Tap one for its history.")
+            // round 7 P-106 (4): which days and where they come from, from the oldest kept day (On this day's first)
+            Note("From ${Fmt.count(r.days)} days kept (read from Health Connect" + (ins?.onThisDay?.first?.let { ", from ${date(it)}" } ?: "") + "). Tap one for its history.")
         }
         // YOU-12
         Section("Streaks") {
             ValueRows(listOf(
-                Triple("Now", "days in a row with 8,000+ steps", "${r.current} days"),
+                Triple("Now", "days in a row " + (if (r.oneGoal) "with " else "at ") + GoalDays.runWhat(r) + (if (r.frozen > 0) ", frozen on ${r.frozen} tagged day${if (r.frozen == 1) "" else "s"}" else ""), "${r.current} days"),
                 Triple("Longest", r.streak?.let { "${date(it.first)} to ${date(it.second)}" } ?: "no run yet", "${r.streak?.third ?: 0} days"),
             ))
         }
+        // 4.13 U9: the next round mark of each total and run, and when you reach it at your pace
+        MilestonesSection(s)
         Section("Streak calendar") {
-            val real = LocalDate.now(LocalClock.current)
-            val by = remember(ins) { ins.year.associateBy { it.date } }
+            // round 6 C-149: the day you live (DayClock), so tapping today between midnight and the day's end opens today
+            val real = DayClock.today(LocalClock.current)
             val last = slToday(s)
+            // round 5 C-77: each day's merged steps (today's = MOVE's) against that day's own goal, as the run counts it
+            val by = live?.by.orEmpty()
+            val goalOf = stepGoalOf(s)
             var month by rememberSaveable { mutableStateOf(YearMonth.from(last)) }
-            val first = ins.year.firstOrNull()?.date ?: last
+            val first = (by.keys.minOrNull() ?: last).let { if (it.isAfter(last)) last else it }
             Panel {
                 TrMonth(
                     month, { month = it }, YearMonth.from(first), YearMonth.from(last), real,
-                    enabled = { d -> by[d]?.steps != null }, filled = { d -> (by[d]?.steps ?: 0) >= 8000 }, selected = s.hist.viewDay,
-                    talk = { d -> "${date(d)}, " + (by[d]?.steps?.let { "${Fmt.count(it)} steps" + if (it >= 8000) ", 8,000 or more" else "" } ?: "no steps kept") },
+                    enabled = { d -> by[d] != null }, filled = { d -> GoalDays.met(by[d], goalOf(d)) }, selected = s.hist.viewDay,
+                    talk = { d -> "${date(d)}, " + (by[d]?.let { "${Fmt.count(it)} steps" + if (GoalDays.met(it, goalOf(d))) ", at that day's goal of ${Fmt.count(goalOf(d))}" else ", under that day's goal of ${Fmt.count(goalOf(d))}" } ?: "no steps kept") },
                 ) { d -> a.hist(HistCmd.ViewDay(if (d == real) null else d)) }
                 Spacer(Modifier.height(8.dp))
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Box(Modifier.size(16.dp).background(air.accent, CircleShape))
                     Spacer(Modifier.width(8.dp))
-                    Note("8,000+ steps. Tap a day to see it as it stood.")
+                    Note("Days at your step goal. Tap a day to see it as it stood.")
                 }
             }
         }
+        // 4.5 U4: the floor, day by day
+        FloorSection(s)
     }
 }
 
@@ -708,7 +814,7 @@ private fun TrClockScreen(s: UiState) {
     )
     DetailScreen("Body clock", info) {
         needs("clock", s)?.let { NeedsBlock(it); return@DetailScreen }
-        if (c == null) { EmptyBlock(if (s.insight == null) "Reading your band's days…" else "Needs 5 days of your band's heart rate by the minute."); return@DetailScreen }
+        if (c == null) { EmptyOrWait(if (s.insight == null) "Reading your band's days…" else "Needs 5 days of your band's heart rate by the minute."); return@DetailScreen }
         SlHeader(trHour(c.peak), "", null, "your heart peaks · lowest at ${trHour(c.low)}", "Worked out on this phone", info)
         // F8, TRENDS-06
         Section("Your heart's 24-hour rhythm") {
@@ -739,62 +845,7 @@ private fun TrClockScreen(s: UiState) {
 }
 
 // ---------------------------------------------------------------- `weekgrid` Week by hour
-
-@Composable
-private fun TrWeekGridScreen(s: UiState) {
-    val w = s.insight?.week
-    var mode by rememberSaveable { mutableIntStateOf(0) }
-    var day by rememberSaveable { mutableIntStateOf(w?.topDay ?: 0) }
-    val info = InfoText(
-        what = "Your usual week, hour by hour: when you move and how your heart runs on each weekday.",
-        how = "The last 28 days before today, each hour averaged over the same weekdays (days with 6 hours worn or 500 steps)." +
-            (w?.let { " Busiest: ${trWeekday(it.topDay, TextStyle.FULL)} ${Fmt.clock(it.topHour * 60)}, from ${it.days} days." } ?: ""),
-        from = "Your band's steps and heart rate by the minute; worked out by Air Live on this phone.",
-    )
-    DetailScreen("Week by hour", info) {
-        needs("weekgrid", s)?.let { NeedsBlock(it); return@DetailScreen }
-        if (w == null) { EmptyBlock(if (s.insight == null) "Reading your band's days…" else "Needs 7 days with your band worn."); return@DetailScreen }
-        SlHeader("${trWeekday(w.topDay)} ${Fmt.clock(w.topHour * 60)}", "", null, "your busiest hour, over ${w.days} days", "Worked out on this phone", info)
-        // F9, DAY-14
-        Section("28 days by weekday and hour") {
-            Segmented(listOf("Steps", "Heart rate"), mode) { mode = it }
-            Spacer(Modifier.height(12.dp))
-            ChoiceChips((0..6).map { trWeekday(it) }, day) { day = it }
-            Spacer(Modifier.height(12.dp))
-            var sel by remember { mutableStateOf<Int?>(null) }
-            val vals = if (mode == 0) w.steps[day] else w.hr[day]
-            val name = trWeekday(day, TextStyle.FULL)
-            val cd = ChartData(
-                if (mode == 0) ChartKind.BARS else ChartKind.LINE, vals,
-                (0 until 24).map { "$name ${Fmt.clock(it * 60)}–${Fmt.clock(it * 60 + 59)}" }, listOf(0 to "00:00", 6 to "06:00", 12 to "12:00", 18 to "18:00"),
-                if (mode == 0) "steps an hour" else "bpm", if (mode == 0) { v -> Fmt.count(v) + " steps" } else { v -> Fmt.bpm(v) },
-                (if (mode == 0) "Average steps" else "Average heart rate") + " each hour on ${name}s, last 28 days." +
-                    vals.indices.filter { vals[it] != null }.maxByOrNull { vals[it]!! }?.let { " Highest at ${Fmt.clock(it * 60)}." }.orEmpty(),
-            )
-            Panel { AirChart(cd, sel, { sel = it }) }
-        }
-        Section("Each weekday") {
-            var sel by remember { mutableStateOf<Int?>(null) }
-            val vals = (0..6).map { d ->
-                if (mode == 0) w.steps[d].filterNotNull().takeIf { it.isNotEmpty() }?.sum()
-                else w.hr[d].filterNotNull().takeIf { it.isNotEmpty() }?.average()
-            }
-            val cd = ChartData(
-                if (mode == 0) ChartKind.BARS else ChartKind.LINE, vals, (0..6).map { trWeekday(it, TextStyle.FULL) }, (0..6).map { it to trWeekday(it) },
-                if (mode == 0) "steps a day" else "bpm", if (mode == 0) { v -> Fmt.count(v) + " steps" } else { v -> Fmt.bpm(v) },
-                (if (mode == 0) "Usual steps" else "Usual average heart rate") + " on each weekday, last 28 days.",
-            )
-            Panel { AirChart(cd, sel, { sel = it }) }
-        }
-        Section("Quiet hours") {
-            T(
-                if (w.dead.isEmpty()) "Every hour from 08:00 to 21:00 has 60 steps or more on average."
-                else "Under 60 steps on average: " + w.dead.joinToString(", ") { Fmt.clock(it * 60) } + ". A short walk in one of them adds up over a week.",
-                AirType.body,
-            )
-        }
-    }
-}
+// Round 5 C-116: the route opens Patterns' Week by hour map (HoursScreen), the one page for it.
 
 // ---------------------------------------------------------------- `compare` Compare two days
 
@@ -813,12 +864,12 @@ private fun TrCompareScreen(s: UiState) {
     var bw by rememberSaveable { mutableIntStateOf(1) }
     val info = InfoText(
         what = "Any two days, hour by hour, or any two weeks, day by day.",
-        how = "Days: the band's heart rate averaged for each hour and the steps added up through the day. Weeks: Monday to Sunday, the band's steps and resting heart rate of each day.",
+        how = "Days: the band's heart rate averaged for each hour and the steps added up through the day. Weeks: Monday to Sunday, each day's steps as MOVE counts them (the phone's added, today so far) against that week's step goal, and the band's resting heart rate.",
         from = "Your band's heart rate and steps; hour by hour is kept for the last ${days.size} days on this phone.",
     )
     DetailScreen("Compare two days", info) {
         needs("compare", s)?.let { NeedsBlock(it); return@DetailScreen }
-        if (ins == null || days.size < 2) { EmptyBlock(if (ins == null) "Reading your band's days…" else "Needs 2 days of your band's heart rate by the minute · ${days.size} so far."); return@DetailScreen }
+        if (ins == null || days.size < 2) { EmptyOrWait(if (ins == null) "Reading your band's days…" else "Needs 2 days of your band's heart rate by the minute · ${days.size} so far."); return@DetailScreen }
         // F17
         Segmented(listOf("Two days", "Two weeks"), mode) { mode = it }
         if (mode == 0) {
@@ -880,11 +931,20 @@ private fun TrCompareScreen(s: UiState) {
             val legend = listOf(air.series to date(ma), air.seriesPrev to date(mb))
             Section("Steps each day") {
                 var sel by remember { mutableStateOf<Int?>(null) }
-                val sa = of(ma) { it.steps?.toDouble() }
-                val sb = of(mb) { it.steps?.toDouble() }
+                // Round 5 C-116: the steps MOVE counts (the phone's added, today's so far) against each day's own goal
+                val zone = LocalClock.current.zone
+                val merged = remember(ins, s.phoneDays, s.history) { GoalDays.steps(s, ins.year, if (s.past) null else today, zone) }
+                fun stepsOf(m: LocalDate) = (0L..6L).map { k -> m.plusDays(k).let { d -> if (d.isAfter(today)) null else merged[d]?.toDouble() } }
+                val sa = stepsOf(ma)
+                val sb = stepsOf(mb)
+                val goalOf = stepGoalOf(s)
+                val goals = (0L..6L).map { goalOf(ma.plusDays(it)) }
+                val goal = goals.average().roundToInt()
+                val dayNames = (0..6).map { i -> trWeekday(i, TextStyle.FULL) + if (!s.past && ma.plusDays(i.toLong()) == today) ", so far" else "" }
                 Panel {
-                    AirChart(ChartData(ChartKind.BARS, sa, (0..6).map { trWeekday(it, TextStyle.FULL) }, ticks, "steps", { Fmt.count(it) + " steps" },
-                        "Steps each day, ${label(ma)} as bars against ${label(mb)} dashed.", prev = sb, goal = 10_000.0, goalLabel = "Goal 10,000"), sel, { sel = it })
+                    AirChart(ChartData(ChartKind.BARS, sa, dayNames, ticks, "steps", { Fmt.count(it) + " steps" },
+                        "Steps each day, ${label(ma)} as bars against ${label(mb)} dashed.", prev = sb, goal = goal.toDouble(),
+                        goalLabel = if (goals.distinct().size == 1) "Goal ${Fmt.count(goal)}" else "Goal ${Fmt.count(goal)}, that week's average"), sel, { sel = it })
                     Spacer(Modifier.height(8.dp))
                     Legend(legend, dashedLast = true)
                 }
@@ -927,7 +987,7 @@ private fun TrStepper(label: String, text: String, earlier: (() -> Unit)?, later
 @Composable
 private fun TrDayScreen(s: UiState) {
     val a = LocalActs.current
-    val real = LocalDate.now(LocalClock.current)
+    val real = DayClock.today(LocalClock.current) // round 6 C-149: the day you live, so today opens as today
     val date = slDateFn()
     val ins = s.insight
     val first = s.hist.store.first ?: ins?.year?.firstOrNull()?.date ?: real
@@ -953,6 +1013,16 @@ private fun TrDayScreen(s: UiState) {
             Spacer(Modifier.height(8.dp))
             Note("Tap a day to see the whole app as it stood that evening. Kept since ${date(first)}.")
         }
+        // 4.13 V5: the day shown on every lane
+        EveryLaneDaySection(s)
+        // 4.6 W2: mark a day as sick, injured, travel, festival or band off
+        DayTagSection(s)
+        // 4.7 N6: mark a change in your life on this day
+        MarkChangeSection(s)
+        // 4.13 V7: a note on the day shown
+        DayNoteSection(s)
+        // 4.11 Y7: add a session afterwards, or correct a night's times, on the day shown
+        AddSessionSection(s)
         // YOU-16
         Section("On this day") {
             val o = ins?.onThisDay
@@ -987,7 +1057,7 @@ private fun TrBigScreen(s: UiState) {
     )
     DetailScreen("Big numbers", info) {
         needs("big", s)?.let { NeedsBlock(it); return@DetailScreen }
-        if (y == null || y.days == 0) { EmptyBlock(if (ins == null) "Reading your band's days…" else "Fills in as your band's distance syncs."); return@DetailScreen }
+        if (y == null || y.days == 0) { EmptyOrWait(if (ins == null) "Reading your band's days…" else "Fills in as your band's distance syncs."); return@DetailScreen }
         SlHeader(Fmt.num(y.km, 1), "km", null, "on foot in ${today.year}, from ${y.days} days", "Added up on this phone", info)
         // F20, YOU-15
         Section("Marathons and towers") {

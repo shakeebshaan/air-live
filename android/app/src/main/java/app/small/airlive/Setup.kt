@@ -35,7 +35,7 @@ enum class Perm(
     val group: PermGroup,
     val grant: Grant,
     val title: String,
-    val line: String,
+    private val baseLine: String,
     val short: String,
     val system: String,
     /** Below this Android version the permission is granted without asking (or does not exist). */
@@ -60,7 +60,20 @@ enum class Perm(
     NOTIFY(PermGroup.ALERTS, Grant.DIALOG, "Notifications", "Move reminders, heart alerts, recording", "notifications", "Notifications",
         33, listOf(Manifest.permission.POST_NOTIFICATIONS)),
     SMS(PermGroup.ALERTS, Grant.DIALOG, "SMS", "Safety check-in text, only to the number you choose", "SMS", "SMS", 26, listOf(Manifest.permission.SEND_SMS)),
+    ;
+
+    /** The plain line under the title; round 6 C-148: on Android 8 to 11 the band's Bluetooth scan needs Location too, so
+     *  that row says so ([PermSdk.now], set from the phone at each permission read). */
+    val line: String get() = lineFor(PermSdk.now)
+    fun lineFor(sdk: Int): String = if (this == LOCATION && sdk in 26..30) LOCATION_BAND else baseLine
+
+    companion object {
+        const val LOCATION_BAND = "Find your band over Bluetooth (Android 11 and older need it), draw your routes and your day's trail"
+    }
 }
+
+/** Round 6 C-148: the phone's Android version for [Perm.line] (99 until the first permission read: the newer words). */
+object PermSdk { @Volatile var now: Int = 99 }
 
 /** On: granted. Partly: some of it (approximate location only, some health types). Blocked: Android will not ask again, only Settings can turn it on. */
 enum class PermStatus { ON, PARTLY, OFF, BLOCKED, NO_APP, NOT_NEEDED }
@@ -82,6 +95,8 @@ data class PermSnapshot(
     /** What Air Live asks Health Connect for on this phone (types it supports, older days and background when available). */
     val hcWanted: Set<String> = emptySet(),
     val hcGranted: Set<String> = emptySet(),
+    /** 6.0 C-68: false from a cold start until Health Connect's grants were read once: "not known yet" is not "off". */
+    val hcKnown: Boolean = true,
     /** Health Connect sheets that came back with nothing new: after 2 Health Connect stops showing it. */
     val hcRefusals: Int = 0,
     val usage: Boolean = false,
@@ -149,7 +164,8 @@ object PermLogic {
         PermStatus.ON, PermStatus.NOT_NEEDED -> "On"
         PermStatus.PARTLY -> if (p == Perm.LOCATION) "Approximate only" else "Partly on"
         PermStatus.OFF -> if (p.grant == Grant.DIALOG || p.grant == Grant.HEALTH_SHEET) "Off" else "Needs a step"
-        PermStatus.BLOCKED, PermStatus.NO_APP -> "Needs a step"
+        // round 7 C-173: where Health Connect cannot run (Android 8), say so instead of a step that does not exist
+        PermStatus.BLOCKED, PermStatus.NO_APP -> if (p.grant == Grant.HEALTH_SHEET && Guides.hcTooOld(s)) "Needs Android 9" else "Needs a step"
     }
 
     /** The one multi-permission request: every runtime permission not granted yet that this Android version has. */
@@ -209,7 +225,7 @@ object SetupFlow {
 
     /** Whether [step] still has something to do on this phone. */
     fun needed(step: SetupStep, s: PermSnapshot, run: SetupRun): Boolean = when (step) {
-        SetupStep.HC_APP -> wants(run, Perm.HEALTH) && s.hc != HcApp.AVAILABLE
+        SetupStep.HC_APP -> wants(run, Perm.HEALTH) && s.hc != HcApp.AVAILABLE && !Guides.hcTooOld(s) // 6.0 C-142: no install step on 8.x
         SetupStep.DIALOGS -> PermLogic.dialogPerms(s, run.chosen).isNotEmpty()
         SetupStep.HEALTH -> wants(run, Perm.HEALTH) && s.hcWanted.isNotEmpty() &&
             PermLogic.status(Perm.HEALTH, s).let { it == PermStatus.OFF || it == PermStatus.PARTLY }
@@ -305,6 +321,13 @@ sealed interface TurnOn {
 }
 
 object Guides {
+    /** 6.0 C-142: minSdk is 26 but Health Connect needs Android 9 (API 28): on 8.x no Play Store page can install it. */
+    const val HC_MIN_SDK = 28
+    const val HC_TOO_OLD = "Health Connect needs Android 9 or newer: the live heart rate works, the band's history does not."
+
+    /** True when Health Connect cannot run on this Android at all (nothing to install or update). */
+    fun hcTooOld(s: PermSnapshot) = s.sdk < HC_MIN_SDK
+
     const val HC = "com.google.android.apps.healthdata"
     private const val EXTRA_PACKAGE = "android.intent.extra.PACKAGE_NAME"
 
@@ -346,7 +369,8 @@ object Guides {
     private fun bgByRequest(s: PermSnapshot) = !PermLogic.blocked(Manifest.permission.ACCESS_BACKGROUND_LOCATION, s)
 
     fun guide(kind: GuideKind, s: PermSnapshot, pkg: String, perm: Perm? = null): Guide = when (kind) {
-        GuideKind.HC_APP -> {
+        // 6.0 C-142: on Android 8 the step says why, with no Play Store page (it would say the phone is not compatible)
+        GuideKind.HC_APP -> if (hcTooOld(s)) Guide(kind, "Health Connect needs Android 9", HC_TOO_OLD, emptyList(), emptyList(), button = "OK", perm = Perm.HEALTH) else {
             val verb = if (s.hc == HcApp.UPDATE) "Update" else "Install"
             Guide(kind, "$verb Health Connect", "Air Live reads your band through Health Connect.", listOf(
                 Frame("1. The Play Store page for Health Connect opens"),
@@ -463,7 +487,8 @@ object PermNeeds {
     fun of(id: String, sdk: Int): List<Perm> = when (id) {
         "live", "band", "recovery", "tests" -> listOf(band(sdk))
         "alerts" -> listOf(band(sdk), Perm.NOTIFY)
-        "steps" -> listOf(Perm.HEALTH, Perm.ACTIVITY)
+        // 6.0 C-68: the band's steps come through Health Connect alone (Physical activity is for the phone's own count)
+        "steps" -> listOf(Perm.HEALTH)
         "move" -> listOf(Perm.NOTIFY, Perm.ACTIVITY, Perm.BATTERY)
         "circuit" -> listOf(Perm.NOTIFY)
         "record" -> listOf(Perm.LOCATION, Perm.NOTIFY)
@@ -478,7 +503,36 @@ object PermNeeds {
     }.filter { PermLogic.applies(it, sdk) }
 
     /** The first permission the card still needs, or null when it has everything. */
-    fun missing(id: String, s: PermSnapshot): Perm? = of(id, s.sdk).firstOrNull { !PermLogic.on(it, s) }
+    fun missing(id: String, s: PermSnapshot): Perm? = of(id, s.sdk).firstOrNull { if (it == Perm.HEALTH) healthMissing(id, s) else !PermLogic.on(it, s) }
+
+    private const val HP = "android.permission.health."
+
+    /** 6.0 C-68: the Health Connect types a page really reads (null = any one granted type is enough for it). */
+    fun hcTypes(id: String): List<String>? = when (id) {
+        "steps" -> listOf(HP + "READ_STEPS")
+        "night", "score", "debt", "rhythm", "helps" -> listOf(HP + "READ_SLEEP")
+        "history" -> listOf(HP + "READ_RESTING_HEART_RATE")
+        "hrv" -> listOf(HP + "READ_HEART_RATE_VARIABILITY")
+        "readiness", "stress" -> listOf(HP + "READ_HEART_RATE")
+        "workouts" -> listOf(HP + "READ_EXERCISE")
+        "weight" -> listOf(HP + "READ_WEIGHT")
+        "eating" -> listOf(HP + "READ_NUTRITION")
+        else -> null
+    }
+
+    /**
+     * 6.0 C-68: a page needs Health Connect only when the app is missing, nothing at all is granted, or a type the page
+     * itself reads is not (past data, background reads and other pages' types are not this page's need). Before the
+     * first grant read after a cold start nothing is known, so nothing is asked (no "Turn on" flash).
+     */
+    fun healthMissing(id: String, s: PermSnapshot): Boolean {
+        if (s.hc != HcApp.AVAILABLE) return true
+        if (!s.hcKnown) return false
+        val got = s.hcGranted.filter { s.hcWanted.isEmpty() || it in s.hcWanted }
+        if (got.isEmpty()) return true
+        val own = hcTypes(id)?.filter { it in s.hcWanted }.orEmpty()
+        return !s.hcGranted.containsAll(own)
+    }
 
     /** "Needs location all the time". */
     fun line(p: Perm) = "Needs ${p.short}"
@@ -487,31 +541,78 @@ object PermNeeds {
 // ---------------------------------------------------------------- Settings: appearance and sound (DESIGN.md 1.7, 5.3)
 
 enum class Appearance(val label: String) {
-    SYSTEM("System"), LIGHT("Light"), DARK("Dark");
+    SYSTEM("System"), LIGHT("Light"), DARK("Dark"),
+    /** G15: light from sunrise to sunset where the phone is, dark after; System until a rough place is known. */
+    SKY("Sky");
 
-    fun dark(systemDark: Boolean) = when (this) { SYSTEM -> systemDark; LIGHT -> false; DARK -> true }
+    fun dark(systemDark: Boolean) = when (this) { SYSTEM, SKY -> systemDark; LIGHT -> false; DARK -> true }
+
+    /** G15: with the sky's phase (null = no place known yet: follow the phone). */
+    fun dark(systemDark: Boolean, sky: SkyPhase?) = if (this == SKY && sky != null) sky == SkyPhase.NIGHT || sky == SkyPhase.DUSK else dark(systemDark)
 }
 
 /**
  * Sounds are off by default; the heartbeat sound on Heart now is a second switch under it, also off. Vibrate on real
  * events (an alert, a counted rep, a goal reached, a setup step granted) is on by default.
+ * 4.2: [skin] (G20, Clear by default), [liteWhenSlow] (G20, on), [rolling] numbers and charts that draw in (G14, off),
+ * [buzzLang] (G18, off), [feelChart] (G22, off), [hearChart] (G23, off), and the Show space's own switches: motion,
+ * sound and the zone and win moments (G12, G13), all off.
+ * 4.2b: [heartStyle], the all-day heart graph's style (Broadcast by default; Clear = the 4.1a look).
  */
 data class AppSettings(
     val appearance: Appearance = Appearance.SYSTEM,
     val sounds: Boolean = false,
     val heartSound: Boolean = false,
     val haptics: Boolean = true,
+    val skin: Skin = Skin.CLEAR,
+    val liteWhenSlow: Boolean = true,
+    val rolling: Boolean = false,
+    val buzzLang: Boolean = false,
+    val feelChart: Boolean = false,
+    val hearChart: Boolean = false,
+    val showMotion: Boolean = false,
+    val showSound: Boolean = false,
+    val moments: Boolean = false,
+    val heartStyle: HeartStyle = HeartStyle.DEFAULT,
+    /** 4.2c: the heart graph's lanes (Layers sheet): their order and which are on. */
+    val lanes: LaneSet = LaneSet(),
+    /** 5.0: the app's look (Settings > Appearance > Style); REDLINE unless CLEAR was picked. */
+    val look: AirLook = AirLook.REDLINE,
+    /** 5.2 G15: under Sky, the top bar and the ground tinted by the sun's height and the rain moving (off by default). */
+    val skyTint: Boolean = false,
 ) {
-    fun line() = "${appearance.name},${if (sounds) 1 else 0},${if (heartSound) 1 else 0},${if (haptics) 1 else 0}"
+    /** Black saver is a dark skin: it keeps the screen dark whatever the appearance says. */
+    fun isDark(systemDark: Boolean, sky: SkyPhase?) = skin == Skin.BLACK || appearance.dark(systemDark, sky)
+
+    fun line() = listOf(
+        appearance.name, b(sounds), b(heartSound), b(haptics), skin.name, b(liteWhenSlow), b(rolling), b(buzzLang), b(feelChart),
+        b(hearChart), b(showMotion), b(showSound), b(moments), heartStyle.name, lanes.line(), look.name, b(skyTint),
+    ).joinToString(",")
+
+    private fun b(v: Boolean) = if (v) "1" else "0"
 
     companion object {
         fun parse(l: String?): AppSettings {
             val p = l?.split(',') ?: return AppSettings()
+            fun on(i: Int, def: Boolean) = p.getOrNull(i)?.let { it == "1" } ?: def
             return AppSettings(
                 appearance = Appearance.entries.firstOrNull { it.name == p.getOrNull(0) } ?: Appearance.SYSTEM,
                 sounds = p.getOrNull(1) == "1",
                 heartSound = p.getOrNull(2) == "1",
                 haptics = p.getOrNull(3) != "0",
+                skin = Skin.entries.firstOrNull { it.name == p.getOrNull(4) } ?: Skin.CLEAR,
+                liteWhenSlow = on(5, true),
+                rolling = on(6, false),
+                buzzLang = on(7, false),
+                feelChart = on(8, false),
+                hearChart = on(9, false),
+                showMotion = on(10, false),
+                showSound = on(11, false),
+                moments = on(12, false),
+                heartStyle = HeartStyle.of(p.getOrNull(13)),
+                lanes = LaneSet.parse(p.getOrNull(14)),
+                look = AirLook.REDLINE, // 6.0 P-51: a saved Clear choice opens as REDLINE (the 6.0 page map is the only one)
+                skyTint = on(16, false),
             )
         }
     }
@@ -522,4 +623,46 @@ sealed interface SettingCmd {
     data class Sounds(val on: Boolean) : SettingCmd
     data class HeartSound(val on: Boolean) : SettingCmd
     data class Haptics(val on: Boolean) : SettingCmd
+    // 4.2
+    data class SetSkin(val skin: Skin) : SettingCmd
+    data class LiteWhenSlow(val on: Boolean) : SettingCmd
+    data class Rolling(val on: Boolean) : SettingCmd
+    data class BuzzLang(val on: Boolean) : SettingCmd
+    data class FeelChart(val on: Boolean) : SettingCmd
+    data class HearChart(val on: Boolean) : SettingCmd
+    data class ShowMotion(val on: Boolean) : SettingCmd
+    data class ShowSound(val on: Boolean) : SettingCmd
+    data class Moments(val on: Boolean) : SettingCmd
+    // 4.2b
+    data class SetHeartStyle(val style: HeartStyle) : SettingCmd
+    /** 4.2c: the heart graph's lanes (order and which are on). */
+    data class SetLanes(val lanes: LaneSet) : SettingCmd
+    /** G18: feel one pattern now (Settings' test buttons). */
+    data class TryBuzz(val kind: BuzzKind) : SettingCmd
+    /** 5.0: the app's look (Settings > Appearance > Style). */
+    data class SetLook(val look: AirLook) : SettingCmd
+    /** 5.2 G15: Sky colours and moving rain (under Sky). */
+    data class SkyTint(val on: Boolean) : SettingCmd
+}
+
+/** apply a setting command (pure: Engine stores the result). */
+fun AppSettings.with(c: SettingCmd): AppSettings = when (c) {
+    is SettingCmd.SetAppearance -> copy(appearance = c.a)
+    is SettingCmd.Sounds -> copy(sounds = c.on, heartSound = heartSound && c.on)
+    is SettingCmd.HeartSound -> copy(heartSound = c.on && sounds)
+    is SettingCmd.Haptics -> copy(haptics = c.on)
+    is SettingCmd.SetSkin -> copy(skin = c.skin)
+    is SettingCmd.LiteWhenSlow -> copy(liteWhenSlow = c.on)
+    is SettingCmd.Rolling -> copy(rolling = c.on)
+    is SettingCmd.BuzzLang -> copy(buzzLang = c.on)
+    is SettingCmd.FeelChart -> copy(feelChart = c.on)
+    is SettingCmd.HearChart -> copy(hearChart = c.on)
+    is SettingCmd.ShowMotion -> copy(showMotion = c.on)
+    is SettingCmd.ShowSound -> copy(showSound = c.on)
+    is SettingCmd.Moments -> copy(moments = c.on)
+    is SettingCmd.SetHeartStyle -> copy(heartStyle = c.style)
+    is SettingCmd.SetLanes -> copy(lanes = c.lanes)
+    is SettingCmd.TryBuzz -> this
+    is SettingCmd.SetLook -> copy(look = AirLook.REDLINE) // 6.0 P-51: REDLINE is the one look
+    is SettingCmd.SkyTint -> copy(skyTint = c.on)
 }

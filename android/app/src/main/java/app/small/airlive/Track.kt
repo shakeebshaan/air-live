@@ -78,6 +78,8 @@ data class TrackStats(
     val bpmPerGrade: Double?,
     val beats: Double,
     val mPerBeat: Double?,
+    /** C-17: true = climb from GPS height alone (smoothed, 10 m dead band): shown as "about". */
+    val climbApprox: Boolean = true,
 )
 
 object TrackMath {
@@ -98,8 +100,22 @@ object TrackMath {
     data class Anchor(val i: Int, val t: Long, val d: Double, val alt: Double?)
 
     /**
+     * Critic C-28 (round 2): a fix that would mean moving faster than this from the last counted fix is a GPS glitch (one
+     * fix far off that still claims good accuracy) and is never counted, unless the GPS itself measured that speed.
+     */
+    const val MAX_MPS = 12.0
+
+    /** True when [p] is a glitch against the last counted fix [l]: over [maxMps] between them while its own speed is not. */
+    fun glitch(l: Pt, p: Pt, step: Double, maxMps: Double = MAX_MPS): Boolean {
+        val dt = (p.t - l.t) / 1000.0
+        val fast = dt <= 0 || step / dt > maxMps
+        return fast && (p.spd == null || p.spd < maxMps)
+    }
+
+    /**
      * The distance walk: GPS jitters a few metres while standing, so a fix counts only once it is far enough from the last
      * counted one (4 m, or 80 % of its accuracy if worse). A straight walk at 1 fix a second counts every few seconds.
+     * C-28: a fix faster than [MAX_MPS] from the last counted one is a glitch and is left out ([glitch]).
      */
     fun anchors(pts: List<Pt>): List<Anchor> {
         val out = ArrayList<Anchor>()
@@ -112,7 +128,7 @@ object TrackMath {
                 out += Anchor(i, p.t, 0.0, p.alt); last = p
             } else {
                 val step = dist(l, p)
-                if (step >= max(4.0, 0.8 * p.acc)) {
+                if (step >= max(4.0, 0.8 * p.acc) && !glitch(l, p, step)) {
                     d += step
                     out += Anchor(i, p.t, d, p.alt)
                     last = p
@@ -177,7 +193,48 @@ object TrackMath {
         return if (bestS == Long.MAX_VALUE) null else (bestS / 1000.0).roundToLong() to at
     }
 
-    /** Climb with a 3 m dead band, so GPS altitude noise does not add up into hills. */
+    /** C-17: GPS height wanders 5-15 m: the dead band for GPS-only climb, after a 30 s median. */
+    const val CLIMB_DEAD_M = 10.0
+
+    /**
+     * C-17 (critic round 1): metres climbed and whether it is approximate. With the barometer's readings ([hpa], epoch ms
+     * to hPa) over most of the route: their changes (Height.profile), 3 m dead band. Otherwise GPS height, a 30 s median
+     * and a 10 m dead band, flagged approximate.
+     */
+    fun climbOf(pts: List<Pt>, hpa: List<Pair<Long, Float>>): Pair<Double, Boolean> {
+        if (hpa.isNotEmpty() && Height.baroCovers(pts, hpa)) return Height.climb(Height.profile(pts, hpa)) to false
+        return gpsClimb(pts) to true
+    }
+
+    fun gpsClimb(pts: List<Pt>, windowMs: Long = 30_000L, dead: Double = CLIMB_DEAD_M): Double {
+        val al = pts.filter { it.alt != null && it.acc <= MAX_ACC }
+        if (al.size < 2) return 0.0
+        val med = DoubleArray(al.size)
+        var lo = 0
+        var hi = 0
+        for (i in al.indices) {
+            while (al[lo].t < al[i].t - windowMs / 2) lo++
+            if (hi < i) hi = i
+            while (hi + 1 < al.size && al[hi + 1].t <= al[i].t + windowMs / 2) hi++
+            val w = DoubleArray(hi - lo + 1) { al[lo + it].alt!! }.also { it.sort() }
+            med[i] = w[w.size / 2]
+        }
+        // a climb starts once the height is [dead] over the last low, then counts every metre up to its top; a drop of
+        // [dead] from the top ends it (smaller wobbles on the way add nothing)
+        var ref = med[0]
+        var up = 0.0
+        var climbing = false
+        for (h in med) {
+            if (h > ref) {
+                if (climbing || h - ref >= dead) { up += h - ref; ref = h; climbing = true }
+            } else if (h < ref) {
+                if (!climbing) ref = h else if (ref - h >= dead) { climbing = false; ref = h }
+            }
+        }
+        return up
+    }
+
+    /** Climb with a 3 m dead band on the counted points' height (before C-17; kept for its old callers). */
     fun climb(a: List<Anchor>): Double {
         var ref: Double? = null
         var up = 0.0
@@ -232,8 +289,51 @@ object TrackMath {
         return b
     }
 
-    fun stats(pts: List<Pt>): TrackStats {
+    /**
+     * Critic C-4: the distance covered while the band gave a heart rate (the same seconds [beats] counts, gaps capped at
+     * 5 s the same way) and the share of the track's time those seconds cover. Metres per beat divides this distance, so
+     * a band that drops out for part of a run cannot inflate it.
+     */
+    fun heartDistance(pts: List<Pt>, a: List<Anchor> = anchors(pts)): Pair<Double, Double> {
+        if (pts.size < 2 || a.isEmpty()) return 0.0 to 0.0
+        var d = 0.0
+        var withHr = 0.0
+        var all = 0.0
+        for (i in 1 until pts.size) {
+            val raw = (pts[i].t - pts[i - 1].t) / 1000.0
+            if (raw <= 0) continue
+            val dt = raw.coerceAtMost(5.0)
+            all += dt
+            if (pts[i].bpm == null) continue
+            withHr += dt
+            d += (dAt(a, pts[i].t) - dAt(a, pts[i - 1].t)) * (dt / raw)
+        }
+        return d to (if (all > 0) withHr / all else 0.0)
+    }
+
+    /** The track's distance at time [t], between the counted points (before the first: 0; after the last: the whole). */
+    private fun dAt(a: List<Anchor>, t: Long): Double {
+        if (t <= a.first().t) return a.first().d
+        if (t >= a.last().t) return a.last().d
+        var lo = 0
+        var hi = a.size - 1
+        while (hi - lo > 1) { val m = (lo + hi) / 2; if (a[m].t <= t) lo = m else hi = m }
+        val p = a[lo]
+        val q = a[hi]
+        return if (q.t > p.t) p.d + (q.d - p.d) * (t - p.t) / (q.t - p.t) else p.d
+    }
+
+    /** Critic C-4: metres per beat needs the band's heart rate over 90 % of the track's time. */
+    const val PER_BEAT_COVER = 0.9
+
+    /** 4.12 S12: the paused spans (epoch ms, from to to) that apply to a track: auto-pause's, set by [OutingPart] at start
+     *  (stored per recording); none by default, so the maths and its tests stay as they were without it. */
+    @Volatile var pausesOf: (List<Pt>) -> List<Pair<Long, Long>> = { emptyList() }
+
+    /** [pauses]: 4.12 S12 auto-pause spans (time inside them is not moving time and leaves pace and averages alone). */
+    fun stats(pts: List<Pt>, pauses: List<Pair<Long, Long>> = pausesOf(pts), hpa: List<Pair<Long, Float>> = emptyList()): TrackStats {
         val a = anchors(pts)
+        val (climbM, climbApprox) = climbOf(pts, hpa)
         val dist = a.lastOrNull()?.d ?: 0.0
         var moving = 0L
         for (i in 1 until a.size) {
@@ -251,11 +351,12 @@ object TrackMath {
         val best = best(a)
         val sl = slope(pts, a)
         val beats = beats(pts)
-        return TrackStats(
+        val (hrDist, cover) = heartDistance(pts, a)
+        val base = TrackStats(
             distanceM = dist,
             elapsedS = if (pts.size > 1) (pts.last().t - pts.first().t) / 1000 else 0,
             movingS = moving / 1000,
-            climbM = climb(a),
+            climbM = climbM,
             speedMps = speed,
             avgBpm = bpms.takeIf { it.isNotEmpty() }?.average()?.roundToInt(),
             maxBpm = bpms.maxOrNull(),
@@ -265,8 +366,12 @@ object TrackMath {
             slope = sl,
             bpmPerGrade = fit(sl),
             beats = beats,
-            mPerBeat = if (beats > 30 && dist > 50) dist / beats else null,
+            mPerBeat = if (beats > 30 && hrDist > 50 && cover >= PER_BEAT_COVER) hrDist / beats else null,
+            climbApprox = climbApprox,
         )
+        // 4.12 S12: paused spans on this track leave moving time, the splits' and best kilometre's times and the heart
+        // average (PauseMath, Outing.kt); with none the numbers are exactly the ones above
+        return if (pauses.isEmpty()) base else PauseMath.stats(base, pts, a, pauses)
     }
 
     /** A run of the trail in one colour: points [from]..[to] (inclusive, so runs join up), coloured by [zone] (-1 = no heart rate). */
