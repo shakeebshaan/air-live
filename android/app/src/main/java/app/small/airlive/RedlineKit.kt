@@ -491,7 +491,9 @@ fun RlBandChip(s: UiState, onClick: () -> Unit) {
  */
 @Composable
 fun RlBottomBar(tab: Int, onSelect: (Int) -> Unit) {
-    Column(Modifier.fillMaxWidth().background(Rl.CARBON).navigationBarsPadding()) {
+    // 6.0.1: its height (the navigation bar included) keeps the bug button above it; read as it is measured, so the
+    // button is placed above it in the same frame
+    Column(Modifier.fillMaxWidth().bugBar().background(Rl.CARBON).navigationBarsPadding()) {
         Row(Modifier.fillMaxWidth().padding(start = 6.dp, end = 6.dp, top = 6.dp), horizontalArrangement = Arrangement.spacedBy(3.dp)) {
             RL_TABS.forEachIndexed { i, name ->
                 val on = i == tab

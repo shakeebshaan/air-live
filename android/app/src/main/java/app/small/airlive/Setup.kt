@@ -492,7 +492,7 @@ object PermNeeds {
         "move" -> listOf(Perm.NOTIFY, Perm.ACTIVITY, Perm.BATTERY)
         "circuit" -> listOf(Perm.NOTIFY)
         "record" -> listOf(Perm.LOCATION, Perm.NOTIFY)
-        "record.safety" -> listOf(Perm.SMS)
+        "record.safety" -> listOf(Perm.SMS, Perm.NOTIFY) // 6.0.2: its question is a notification
         "places" -> listOf(Perm.LOCATION, Perm.LOCATION_ALWAYS, Perm.ACTIVITY, Perm.BATTERY)
         "sensors" -> listOf(Perm.ACTIVITY)
         "context.meetings" -> listOf(Perm.CALENDAR)

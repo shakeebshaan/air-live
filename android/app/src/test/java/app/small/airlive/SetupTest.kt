@@ -296,6 +296,8 @@ class SetupTest {
         assertNull(PermNeeds.missing("places", s.copy(granted = s.granted + bg, battery = true)))
         assertEquals(Perm.USAGE, PermNeeds.missing("sleepphone", s))
         assertEquals(Perm.SMS, PermNeeds.missing("record.safety", fresh()))
+        // 6.0.2 fix round 1: with texts allowed the card asks for notifications (its question is one)
+        assertEquals(Perm.NOTIFY, PermNeeds.missing("record.safety", fresh().let { it.copy(granted = it.granted + "android.permission.SEND_SMS") }))
     }
 
     // ---------------------------------------------------------------- Settings and Do Not Disturb

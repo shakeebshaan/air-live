@@ -13,8 +13,8 @@ android {
         applicationId = "app.small.airlive"
         minSdk = 26
         targetSdk = 36
-        versionCode = 40
-        versionName = "6.0.0"
+        versionCode = 42
+        versionName = "6.0.2"
         // 4.14 Z3: true in every build that may go online; the zero-network build below sets it false
         buildConfigField("boolean", "NET", "true")
     }

@@ -54,6 +54,10 @@ class MainActivity : ComponentActivity(), Engine.Host {
         // 5.0: the stored look is set before the first frame (the type and shape tokens read it), with its window colour
         LookNow.look = engine.ui.settings.look
         if (LookNow.redline) window.decorView.setBackgroundColor(0xFF0B0B0C.toInt())
+        // 6.0.1: the bug button's switch and spot; report pictures older than the share keep time go (C-3: one an app
+        // still reads after a restart, a font or language change included, stays)
+        BugNow.load(BugPrefs(this))
+        BugShare.pruneAsync(this)
         setContent {
             // 4.0: Settings > Appearance (System follows the phone's dark theme; uiMode changes arrive without a restart)
             // 4.2: G15 Sky follows sunrise and sunset where the phone is (its phase read again each minute); G20 skins
@@ -103,7 +107,11 @@ class MainActivity : ComponentActivity(), Engine.Host {
                     when {
                         real.out.lock.locked -> CompositionLocalProvider(LocalActs provides engine) { LockCover(real) }
                         shown == null -> CompositionLocalProvider(LocalActs provides engine) { DemoMaking(real) }
-                        else -> ClearApp(shown, if (demoOn) demoActs else engine)
+                        // 6.0.1: the floating bug button over every page (never on the lock cover); the line names the
+                        // real band and sync, and says when the sample year is on show
+                        else -> BugHost({ BugLine.of(engine.ui, BugNow.page(), System.currentTimeMillis(), java.time.ZoneId.systemDefault(), Demo.on(engine.ui.out)) }) {
+                            ClearApp(shown, if (demoOn) demoActs else engine)
+                        }
                     }
                 }
             } }

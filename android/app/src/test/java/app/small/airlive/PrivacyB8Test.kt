@@ -372,6 +372,7 @@ class PrivacyB8Test {
             "CloudAndroid.kt" to 4, // the Drive copy made in the cache folder, a download saved into export/
             "Engine.kt" to 4, // share-sheet copies in share/ (a file, the plain copy of an encrypted recording, the band table, GPX)
             "PowerAndroid.kt" to 1, // the battery use CSV copied into share/
+            "BugAndroid.kt" to 1, // 6.0.1: the bug report's picture, a plain JPEG in cache/bug for the share sheet (the app picked must read it; deleted at the next report and each start)
             "Trails.kt" to 2, // the weather service's reply; a day's GPX copied into share/
             "FormatsAndroid.kt" to 1, // an export written into export/
             "OutDataAndroid.kt" to 1, // Export everything into export/

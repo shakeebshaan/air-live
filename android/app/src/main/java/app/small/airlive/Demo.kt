@@ -116,8 +116,11 @@ object Demo {
     /** Demo mode is on now (the hub's state, for widgets, the tile, the wallpaper and notifications). */
     val active: Boolean get() = Out.state.on(KEY)
 
-    /** True = hold this notification back while demo mode is on (the wake alarm and medicine reminders always come). */
-    fun holds(channel: String?): Boolean = active && channel != "wake" && channel != "meds"
+    /** The channels demo mode never holds: the wake alarm, medicine reminders and (6.0.2) the Safety check-in. */
+    val PASS: Set<String> = setOf("wake", "meds", "safety")
+
+    /** True = hold this notification back while demo mode is on (all but [PASS]). */
+    fun holds(channel: String?): Boolean = active && channel !in PASS
 
     /** The prefs a demo keeps (the switches of [KEEP]); every other setting and switch is left out. */
     fun keep(prefs: Map<String, String>): Map<String, String> = prefs.filterKeys { k -> KEEP.any { k.startsWith(it) } }

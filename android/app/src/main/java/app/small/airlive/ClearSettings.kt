@@ -2,6 +2,7 @@ package app.small.airlive
 
 import androidx.compose.foundation.layout.Column
 import androidx.compose.material.icons.rounded.Build
+import androidx.compose.material.icons.rounded.BugReport
 import androidx.compose.material.icons.rounded.MeetingRoom
 import androidx.compose.material.icons.rounded.Numbers
 import androidx.compose.material.icons.rounded.Dashboard
@@ -123,6 +124,9 @@ private fun SettingsHome(s: UiState) {
                 SwitchRow("Rolling numbers", "Numbers roll like an odometer and charts draw themselves in", st.rolling, Icons.Rounded.Numbers) { a.setting(SettingCmd.Rolling(it)) }
                 Divider(56.dp)
                 SwitchRow("Lite when slow", "Show stops moving by itself if this phone runs slow, and with battery saver on", st.liteWhenSlow, Icons.Rounded.Speed) { a.setting(SettingCmd.LiteWhenSlow(it)) }
+                Divider(56.dp)
+                // 6.0.1: the floating bug button on every page (off = gone everywhere)
+                SwitchRow("Bug button", "A small button on every page: tap it to send a picture of the page and a note through the share sheet. Hold it, then drag it anywhere. Push it flat against a side edge to dock it there as a thin tab; hold the tab and drag it in to bring the button back.", BugNow.on, Icons.Rounded.BugReport) { BugNow.setOn(it) }
             }
             Label("Sound and haptics")
             RowGroup {

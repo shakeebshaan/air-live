@@ -492,6 +492,7 @@ class PlansTest {
         assertTrue(OneADayRules.held(true, "tilt"))
         assertFalse(OneADayRules.held(true, Nudges.CH_HEART))
         assertFalse(OneADayRules.held(true, "wake"))
+        assertFalse(OneADayRules.held(true, Nudges.CH_SAFETY))
         assertFalse(OneADayRules.held(true, "slot"))
         assertFalse(OneADayRules.held(true, "oneaday"))
         assertFalse(OneADayRules.held(true, null))

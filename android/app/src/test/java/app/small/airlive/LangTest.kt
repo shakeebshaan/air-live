@@ -185,10 +185,13 @@ class LangTest {
         private fun files(prefix: String = ""): List<File> =
             src.listFiles { f -> f.name.endsWith(".kt") && f.name.startsWith(prefix) }!!.sortedBy { it.name }
 
+        /** The screens' sources the scan reads: the CLEAR screens and (6.0.1, critic C-4) the bug button's sheet. */
+        private fun screenFiles(): List<File> = files("Clear") + files("Bug")
+
         /** The word literals of the CLEAR screens: (with no number or value inside, built around one). */
         fun scan(only: String? = null): Pair<Set<String>, Set<String>> {
             val plain = LinkedHashSet<String>(); val templ = LinkedHashSet<String>()
-            val fs = files("Clear").filter { only == null || it.name == only }
+            val fs = screenFiles().filter { only == null || it.name == only }
             assertTrue("the sources are where the test looks", fs.isNotEmpty())
             for (f in fs) {
                 val s = f.readText()
@@ -363,7 +366,7 @@ class LangTest {
     @Test fun everyScreenWordIsInAllThreeTablesOrListed() {
         val tables = others.map { Lang.words(it)!! }
         val missing = java.util.TreeMap<String, String>()
-        for (f in files("Clear")) for (w in scan(f.name).first) {
+        for (f in screenFiles()) for (w in scan(f.name).first) {
             if (asIs(w) || tables.all { it.has(w) }) continue
             missing.putIfAbsent(w, f.name)
         }
@@ -377,6 +380,28 @@ class LangTest {
         assertTrue("${stale.size} listed words now translated or gone (take them off v11-untranslated.txt):\n" +
             stale.take(40).joinToString("\n"), stale.isEmpty())
         println("V11 still English: ${missing.size} screen words (listed), allowed as they are: units, numbers and names")
+    }
+
+    /**
+     * 6.0.1 critic C-4 / P-601-4: every word the bug button's sheet draws, the share sheet's title and the descriptions read
+     * aloud are in all three tables (none listed as still English), and Settings says move, not remove, in Hindi and Urdu.
+     */
+    @Test fun theBugSheetIsWhollyTranslated() {
+        val words = files("Bug").flatMap { scan(it.name).first }.toSet()
+        assertTrue("the scan reads the bug sheet: $words", "Report a problem" in words && "Send" in words && "Sending…" in words &&
+            "What went wrong? (optional)" in words && "No picture this time: the note and the line still go" in words)
+        val said = words + "Send the report" + "The picture of the page that goes with the report"
+        for (l in others) {
+            val w = Lang.words(l)!!
+            val miss = said.filter { !w.has(it) }
+            assertTrue("$l bug sheet words not translated: $miss", miss.isEmpty())
+        }
+        // round 2 (P-601-6): the line says how to dock (push it flat against the edge) and how to undock (drag the tab in)
+        val settings = "A small button on every page: tap it to send a picture of the page and a note through the share sheet. Hold it, then drag it anywhere. Push it flat against a side edge to dock it there as a thin tab; hold the tab and drag it in to bring the button back."
+        assertTrue("Settings has the line", "ClearSettings.kt" in screenFiles().map { it.name } && settings in scan("ClearSettings.kt").first)
+        assertTrue(Lang.words(AppLang.HI)!![settings].contains("खिसकाने के लिए"))
+        assertTrue(Lang.words(AppLang.UR)!![settings].contains("جگہ بدلنے کے لیے"))
+        for (l in listOf(AppLang.HI, AppLang.UR)) assertFalse("$l says remove", Lang.words(l)!![settings].let { it.contains("हटाने") || it.contains("ہٹانے") })
     }
 
     @Test fun unitsNumbersAndNamesStayAsTheyAre() {

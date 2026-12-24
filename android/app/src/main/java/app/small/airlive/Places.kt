@@ -808,6 +808,9 @@ object Turn {
 data class SafetyCfg(val on: Boolean = false, val minutes: Int = 10, val number: String = "") {
     fun line() = "${if (on) 1 else 0},$minutes,${number.filter { it.isDigit() || it == '+' }}"
 
+    /** On, with a number a text can go to. */
+    val armed: Boolean get() = on && number.count { it.isDigit() } >= 6
+
     companion object {
         fun parse(s: String?): SafetyCfg {
             val p = s?.split(',') ?: return SafetyCfg()
@@ -826,14 +829,160 @@ object Safety {
      * goes to the one number (once per outing). [askedAt] = when the question went up (0 = not asked).
      */
     fun step(cfg: SafetyCfg, recording: Boolean, stillSince: Long?, now: Long, askedAt: Long, sent: Boolean): Step = when {
-        !cfg.on || !recording || cfg.number.count { it.isDigit() } < 6 || sent -> Step.NONE
+        !cfg.armed || !recording || sent -> Step.NONE
         askedAt > 0 && now - askedAt >= COUNTDOWN_S * 1000L -> Step.SEND
         askedAt == 0L && stillSince != null && now - stillSince >= cfg.minutes * 60_000L -> Step.ASK
         else -> Step.NONE
     }
 
+    /**
+     * The one text: true only when [send] handed it to Android; without the permission, or when it throws, false. [note] tells
+     * them what came of it (title, line).
+     */
+    fun hand(allowed: Boolean, note: (String, String) -> Unit, send: () -> Unit): Boolean {
+        if (!allowed) {
+            note("Safety text not sent", "Air Live may not send texts: allow SMS for it on the Record a route page, under Safety check-in.")
+            return false
+        }
+        try { send() } catch (e: Exception) {
+            note("Safety text failed", "The phone did not take the text (${e.javaClass.simpleName}).")
+            return false
+        }
+        note("Safety text sent", "One text with your last place went to your contact.")
+        return true
+    }
+
     fun text(lat: Double?, lon: Double?): String =
         "Air Live safety check: no answer after a stop on a recorded outing." + if (lat != null && lon != null) String.format(Locale.US, " Last place: https://maps.google.com/?q=%.5f,%.5f", lat, lon) else ""
+}
+
+/**
+ * 6.0.2: D21's state for one recording: which recording, the last place, how long still there, the question, the text.
+ * TrailCtl feeds it once a second, also with no recording. Before, this state sat in TrailCtl and outlived a normal
+ * recording: the next one asked "OK?" in its first second and texted 60 s later, and after one real text no later recording
+ * was watched. The rules:
+ * 1. Each recording starts from zero; no recording clears everything.
+ * 2. Nothing before this recording's first GPS position taken by this process: points loaded back from the saved track are
+ *    older than [born] and do not count.
+ * 3. It asks only when GPS itself has shown them in one place for the chosen minutes: from the first position there to the
+ *    newest one, not up to now. Lost GPS never asks. No position for more than [LOST_MS]: the user is told, once per recording.
+ * 4. GPS back over [MOVED_M] from the last place = the user moved, the clock from zero; nearer, it goes on, and of the time without
+ *    a position only [LOST_MS] counts.
+ * 5. A question already up runs out normally, with or without GPS.
+ * 6. I'm OK: no text, the clock from zero.
+ * 7. One text per recording, kept on the phone with the recording's id before it is sent, so a restart never texts twice. A
+ *    text Android did not take is not sent: the clock from zero, a later stop asks again.
+ * 8. After a restart the clock starts from zero and a question that was up is gone, its notification too: no text without a
+ *    question this process showed at least 60 s before. A question the phone did not show is none: no countdown, the clock
+ *    from zero.
+ * Times run on the phone's own clock (since boot), so setting the time of day never shortens the 60 seconds.
+ */
+class SafetyRun(private val born: Long, private val out: Out) {
+    interface Out {
+        /** The line [keep] stored last (null = none). */
+        fun kept(): String?
+        /** Stores [line]: on disk when this returns. */
+        fun keep(line: String)
+        /** Shows the question; true = it really is on the phone. */
+        fun ask(minutes: Int): Boolean
+        /** Sends the one text; true = handed to Android. */
+        fun text(number: String): Boolean
+        fun waiting()
+        /** Takes the question's notification away, if one stands there. */
+        fun clear()
+    }
+
+    /** When the question went up (0 = none up), and the seconds left to answer it. */
+    var askAt = 0L
+        private set
+    var left = 0
+        private set
+    /** This recording's one text went. */
+    var sent = false
+        private set
+    private var told = false
+
+    private var rec: Long? = null
+    private var began = 0L
+    /** The newest position taken: its own time (time of day), and when that was on the phone's clock (null = none yet). */
+    private var seen = 0L
+    private var fixAt: Long? = null
+    /** Its own time again, not moved by a clock set back: nothing up to it is read twice (0 = none yet). */
+    private var taken = 0L
+    /** Where the still stretch began and since when; a pause moves [since] on, so it only ever grows. */
+    private var place: Pt? = null
+    private var since = 0L
+
+    init { out.clear() }
+
+    /** One second: [now] on the phone's clock, [wall] the time of day, [recording] the id of the one running (null = none). */
+    fun second(now: Long, wall: Long, recording: Long?, cfg: SafetyCfg, track: List<Pt>) {
+        if (recording != rec) begin(now, recording)
+        if (recording == null) return
+        positions(now, wall, track)
+        if (!cfg.armed) { ok(now); return }
+        val lost = now - (fixAt ?: began) > LOST_MS
+        val shown = fixAt.let { it != null && it - since >= cfg.minutes * 60_000L } // rule 3: the positions cover the minutes
+        when (Safety.step(cfg, true, since.takeIf { shown }, now, askAt, sent)) {
+            Safety.Step.ASK -> if (out.ask(cfg.minutes)) askAt = now else ok(now)
+            Safety.Step.SEND -> {
+                askAt = 0; sent = true; keep()
+                if (!out.text(cfg.number)) { sent = false; keep(); ok(now) }
+            }
+            // never over a question: both are the same notification
+            Safety.Step.NONE -> if (lost && !told && !sent && askAt == 0L) { told = true; keep(); out.waiting() }
+        }
+        left = if (askAt == 0L) 0 else (Safety.COUNTDOWN_S - ((now - askAt) / 1000).toInt()).coerceAtLeast(0)
+    }
+
+    /** I'm OK (and, each second, Safety off or without a number): no question, the clock from zero. */
+    fun ok(now: Long) {
+        if (askAt != 0L) out.clear()
+        askAt = 0; left = 0; since = now
+    }
+
+    private fun begin(now: Long, recording: Long?) {
+        rec = recording
+        began = now
+        ok(now)
+        seen = max(recording ?: 0L, born)
+        fixAt = null
+        taken = 0L
+        place = null
+        val k = recording?.let { r -> out.kept()?.split(',')?.takeIf { it[0] == "$r" } }
+        sent = k?.getOrNull(1) == "1"
+        told = k?.getOrNull(2) == "1"
+    }
+
+    private fun keep() = out.keep("$rec,${if (sent) 1 else 0},${if (told) 1 else 0}")
+
+    /** The positions that came since the last second, oldest first (with the screen off up to 2 minutes of them at once). */
+    private fun positions(now: Long, wall: Long, track: List<Pt>) {
+        // the time of day was set back: the next position's time is before those taken (or loaded), which stay taken
+        if (seen > wall) { seen = wall; if (taken == 0L) taken = track.lastOrNull()?.t ?: 0L }
+        var i = track.size
+        while (i > 0 && track[i - 1].t > seen && track[i - 1].t != taken) i--
+        while (i < track.size) {
+            val p = track[i++]
+            seen = p.t
+            taken = p.t
+            val last = fixAt
+            val at = max(now - max(0L, wall - p.t), last ?: Long.MIN_VALUE)
+            // rule 4: a longer gap counts for LOST_MS only; never back (an I'm OK may be newer than a batch's positions)
+            if (last != null) since += max(0L, at - max(last + LOST_MS, since))
+            if (place.let { it == null || TrackMath.dist(it, p) > MOVED_M }) { place = p; since = max(since, at) }
+            fixAt = at
+        }
+    }
+
+    companion object {
+        /**
+         * No position for longer than this = GPS lost. With the screen off Android hands positions over every 2 minutes, so
+         * 2 minutes without one is normal.
+         */
+        const val LOST_MS = 180_000L
+        const val MOVED_M = 25.0
+    }
 }
 
 /** A date's file name and back. */

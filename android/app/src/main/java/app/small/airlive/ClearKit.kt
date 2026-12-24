@@ -291,6 +291,7 @@ fun TabTopBar(title: String, s: UiState, scrolled: Boolean = false, show: Boolea
 @Composable
 fun DetailTopBar(title: String, info: InfoText? = null, scrolled: Boolean = false) {
     val nav = LocalNav.current
+    BugTitle(title) // 6.0.1: the bug button's report names this page
     Column(Modifier.fillMaxWidth().background(LocalSkyTone.current?.bar ?: air.surface)) {
         Row(Modifier.fillMaxWidth().heightIn(min = 64.dp).padding(horizontal = 4.dp), verticalAlignment = Alignment.CenterVertically) {
             IconTarget(Icons.AutoMirrored.Rounded.ArrowBack, "Back") { nav.back() }
@@ -315,7 +316,8 @@ fun IconTarget(icon: ImageVector, label: String, tint: Color = air.text2, onClic
 fun AirBottomBar(selected: Int, onSelect: (Int) -> Unit) {
     val on = listOf(Icons.Rounded.Today, Icons.Rounded.Favorite, Icons.Rounded.DirectionsWalk, Icons.Rounded.Bedtime, Icons.Rounded.Insights)
     val off = listOf(Icons.Outlined.Today, Icons.Outlined.FavoriteBorder, Icons.Rounded.DirectionsWalk, Icons.Outlined.Bedtime, Icons.Outlined.Insights)
-    Column {
+    // 6.0.1: its height keeps the bug button above it (CLEAR look)
+    Column(Modifier.bugBar()) {
         Box(Modifier.fillMaxWidth().height(1.dp).background(air.divider))
         NavigationBar(containerColor = air.surface, tonalElevation = 0.dp) {
             TABS.forEachIndexed { i, name ->

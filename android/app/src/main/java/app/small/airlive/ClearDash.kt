@@ -256,7 +256,8 @@ private fun Board(s: UiState, q0: String = "", filter0: String? = null) {
         Banners(s)
         LazyVerticalGrid(
             GridCells.Adaptive(156.dp * fs), Modifier.fillMaxSize().navigationBarsPadding(), state = grid,
-            contentPadding = PaddingValues(start = Space.side, end = Space.side, top = 8.dp, bottom = 24.dp),
+            // 6.0.1: room to scroll the last tiles clear of the bug button
+            contentPadding = PaddingValues(start = Space.side, end = Space.side, top = 8.dp, bottom = 24.dp + bugRoom(underBar = false)),
             horizontalArrangement = Arrangement.spacedBy(Space.cardGap), verticalArrangement = Arrangement.spacedBy(Space.cardGap),
         ) {
             item(key = "head", span = { GridItemSpan(maxLineSpan) }, contentType = "head") {
@@ -639,7 +640,7 @@ private fun ArrangeScreen(s: UiState) {
     Column(Modifier.fillMaxSize().statusBarsPadding()) {
         DetailTopBar("Arrange the dashboard", null, scrolled)
         Banners(s)
-        LazyColumn(Modifier.fillMaxSize().navigationBarsPadding(), state = list, contentPadding = PaddingValues(start = Space.side, end = Space.side, top = 8.dp, bottom = 24.dp)) {
+        LazyColumn(Modifier.fillMaxSize().navigationBarsPadding(), state = list, contentPadding = PaddingValues(start = Space.side, end = Space.side, top = 8.dp, bottom = 24.dp + bugRoom(underBar = false))) {
             item(key = "head") {
                 Note(
                     if (demo) "Sample numbers: pins and order are off while demo mode is on."

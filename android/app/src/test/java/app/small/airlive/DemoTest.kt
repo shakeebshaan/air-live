@@ -251,5 +251,6 @@ class DemoTest {
         assertTrue(DemoText.PRIVACY.contains("private storage"))
         assertTrue(DemoText.PRIVACY.contains("nothing leaves the phone"))
         assertFalse(Demo.holds("brief"))
+        assertEquals(setOf("wake", "meds", "safety"), Demo.PASS)
     }
 }

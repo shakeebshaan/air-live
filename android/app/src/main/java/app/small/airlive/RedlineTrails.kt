@@ -537,7 +537,8 @@ private fun TrailSheet(
             verticalArrangement = Arrangement.spacedBy(14.dp),
         ) {
             if (pick != null && v != null && pick in v.line.indices) PickCard(s, v, pick, unpick) else TrailCardBody(s, v)
-            Spacer(Modifier.height(12.dp))
+            // 6.0.1: room to scroll the card's end clear of the bug button
+            Spacer(Modifier.height(12.dp + bugRoom(underBar = false)))
         }
     }
 }

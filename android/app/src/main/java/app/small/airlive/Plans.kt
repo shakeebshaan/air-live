@@ -756,8 +756,8 @@ fun floorLeads(s: UiState): Boolean {
 // ---------------------------------------------------------------- U10 one notification a day
 
 object OneADayRules {
-    /** Never held: heart alerts, the wake alarm, a slot reminder you set, the one-a-day notification itself. */
-    val EXEMPT: Set<String> = setOf("heart", "wake", "slot", "oneaday")
+    /** Never held: heart alerts, the wake alarm, a slot reminder you set, the one-a-day notification itself, Safety (6.0.2). */
+    val EXEMPT: Set<String> = setOf("heart", "wake", "slot", "oneaday", "safety")
 
     /** True = hold a notification on [channel] (the mode is on and the channel counts). */
     fun held(on: Boolean, channel: String?): Boolean = on && channel != null && channel !in EXEMPT

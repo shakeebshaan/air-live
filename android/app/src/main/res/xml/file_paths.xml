@@ -4,4 +4,6 @@
     <files-path name="rec" path="rec/" />
     <files-path name="share" path="share/" />
     <files-path name="export" path="export/" />
+    <!-- 6.0.1: the bug button's one report picture (deleted at the next report and at each app start) -->
+    <cache-path name="bug" path="bug/" />
 </paths>

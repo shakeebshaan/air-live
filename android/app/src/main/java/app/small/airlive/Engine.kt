@@ -1890,6 +1890,8 @@ class Engine private constructor(private val app: Context) : Actions {
     }
 
     private var stopPending = false
+    /** 6.0.2: Stop was tapped, the last fixes are being handed over: over for the Safety check-in, so no text goes after it. */
+    val stopping: Boolean get() = stopPending
     private var stopCut: Long? = null
     private val stopNow = object : Runnable {
         override fun run() {

@@ -61,6 +61,8 @@ object Buzz {
     val SET = longArrayOf(0, 120, 90, 260)
     /** L3, L8, L9, E18: a gentle double tap. */
     val NUDGE = longArrayOf(0, 140, 100, 140)
+    /** 6.0.2: three long ones: the Safety check-in. */
+    val SAFE = longArrayOf(0, 420, 160, 420, 160, 420)
 
     fun play(ctx: Context, pattern: LongArray) {
         try { vibrator(ctx).vibrate(VibrationEffect.createWaveform(pattern, -1)) } catch (_: Exception) {}
@@ -152,11 +154,15 @@ object Nudges {
     const val CH_STILL = "still"
     const val CH_HEART = "heart"
     const val CH_NUDGE = "nudges"
+    const val CH_SAFETY = "safety"
     const val ID_STILL = 3201
     const val ID_HEART = 3202
     const val ID_NUDGE = 3203
+    /** 6.0.2: every Safety note's own id, so no other nudge takes the question's place (3204 to 3206: the trail's). */
+    const val ID_SAFETY = 3207
     const val CHECK = "app.small.airlive.CHECK"
     const val SNOOZE = "app.small.airlive.SNOOZE"
+    const val SAFE_OK = "app.small.airlive.SAFE_OK"
     const val OPEN_CIRCUIT = "app.small.airlive.CIRCUIT"
     const val OPEN_BURN = "app.small.airlive.BURN"
     const val OPEN_CALM = "app.small.airlive.CALM"
@@ -186,6 +192,11 @@ object Nudges {
                 .setDescription("Circuit hour, walk after a meal, eating window, calm before a meeting").setVibrationEnabled(true)
                 .setVibrationPattern(Buzz.NUDGE).setSound(sound, aa).build(),
         )
+        nm.createNotificationChannel(
+            NotificationChannelCompat.Builder(CH_SAFETY, NotificationManagerCompat.IMPORTANCE_HIGH).setName("Safety check-in")
+                .setDescription("Asks if you are OK when you stop during a recording. Switched off, it cannot ask and no text goes").setVibrationEnabled(true)
+                .setVibrationPattern(Buzz.SAFE).setSound(sound, aa).build(),
+        )
     }
 
     fun dnd(ctx: Context): Boolean {
@@ -200,13 +211,14 @@ object Nudges {
         ctx, code, OutGate.mark(ctx, Intent(ctx, MainActivity::class.java).setAction(action).addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_NEW_TASK)), PendingIntent.FLAG_IMMUTABLE,
     )
 
+    /** Posts [b]; true = really posted. */
     @SuppressLint("MissingPermission") // canPost() checks it
-    private fun post(ctx: Context, id: Int, b: NotificationCompat.Builder) {
-        if (!canPost(ctx)) return
+    private fun post(ctx: Context, id: Int, b: NotificationCompat.Builder): Boolean {
+        if (!canPost(ctx)) return false
         // 4.5 U10: one notification a day (heart alerts pass: OneADay exempts their channel)
         val n = b.build()
-        if (OneADay.held(ctx, n.channelId) || Demo.holds(n.channelId)) return // 4.14 W5: held back in demo mode
-        try { NotificationManagerCompat.from(ctx).notify(id, n) } catch (_: SecurityException) {}
+        if (OneADay.held(ctx, n.channelId) || Demo.holds(n.channelId)) return false // 4.14 W5: held back in demo mode
+        return try { NotificationManagerCompat.from(ctx).notify(id, n); true } catch (_: SecurityException) { false }
     }
 
     /** L1: the still alert: its own channel, buzz and sound; Snooze 15 min and Start circuit. */
@@ -248,6 +260,47 @@ object Nudges {
             .setCategory(NotificationCompat.CATEGORY_REMINDER).setAutoCancel(true).setVibrate(Buzz.NUDGE).setContentIntent(activity(ctx, 15, open))
         if (action != null && actionText != null) b.addAction(0, actionText, activity(ctx, 16, action))
         post(ctx, ID_NUDGE, b)
+    }
+
+    // ------------------------------------------------------------ 6.0.2: the Safety check-in (D21)
+
+    /**
+     * A note of the Safety check-in; a tap opens the Record page. The [question] has an I'm OK button that works from the lock
+     * screen and stays until it is answered, dropped or replaced by what came of the text. True = really shown.
+     */
+    fun safety(ctx: Context, title: String, text: String, question: Boolean = false): Boolean {
+        val shown = try {
+            channels(ctx)
+            val b = NotificationCompat.Builder(ctx, CH_SAFETY).setSmallIcon(R.drawable.ic_still).setColor(0xFFECE4D4.toInt()).setContentTitle(title).setContentText(text)
+                .setStyle(NotificationCompat.BigTextStyle().bigText(text)).setCategory(NotificationCompat.CATEGORY_REMINDER).setPriority(NotificationCompat.PRIORITY_HIGH)
+                .setAutoCancel(!question).setVibrate(Buzz.SAFE).setContentIntent(activity(ctx, 17, OPEN_MAP))
+            if (question) b.setVisibility(NotificationCompat.VISIBILITY_PUBLIC)
+                .addAction(0, "I'm OK", PendingIntent.getBroadcast(ctx, 18, Intent(ctx, NudgeReceiver::class.java).setAction(SAFE_OK), PendingIntent.FLAG_IMMUTABLE))
+            canSafety(ctx) && post(ctx, ID_SAFETY, b)
+        } catch (_: Exception) { false }
+        if (!shown) dropQuestion(ctx)
+        return shown
+    }
+
+    /** Can a Safety note be shown now? */
+    fun canSafety(ctx: Context): Boolean = try {
+        canShow(canPost(ctx), NotificationManagerCompat.from(ctx).getNotificationChannel(CH_SAFETY)?.importance)
+    } catch (_: Exception) { false }
+
+    /** Notifications [allowed], and the channel not switched off ([importance] null = not made yet: it starts high). */
+    fun canShow(allowed: Boolean, importance: Int?): Boolean = allowed && importance != NotificationManagerCompat.IMPORTANCE_NONE
+
+    /** Takes the question away; a note without its button (what came of a text, waiting for GPS) stays. */
+    fun dropQuestion(ctx: Context) {
+        val nm = ctx.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
+        val there = try { nm.activeNotifications.firstOrNull { it.id == ID_SAFETY } } catch (_: Exception) { null } // not known = it goes
+        if (there == null || !there.notification.actions.isNullOrEmpty()) try { nm.cancel(ID_SAFETY) } catch (_: Exception) {}
+    }
+
+    /** The question's button: the page's own I'm OK ([trail] = the live engine; none = the app was ended), and the note goes. */
+    fun safeOk(trail: ((TrailCmd) -> Unit)?, drop: () -> Unit) {
+        trail?.invoke(TrailCmd.SafeOk)
+        drop()
     }
 
     /** Activity Recognition (or the app's own guess) saw a change: move the still alert's time and set the alarm again. */
@@ -314,6 +367,7 @@ object Nudges {
 class NudgeReceiver : BroadcastReceiver() {
     override fun onReceive(c: Context, i: Intent) {
         val ctx = c.applicationContext
+        if (i.action == Nudges.SAFE_OK) Nudges.safeOk(Engine.peek()?.let { e -> e::trail }) { Nudges.dropQuestion(ctx) }
         Pwr.ran(ctx, PwrPart.RCV_NUDGE, 0)
         DndLog.sample(ctx) // 4.0 E13: Do Not Disturb noted with the app closed too
         when (i.action) {

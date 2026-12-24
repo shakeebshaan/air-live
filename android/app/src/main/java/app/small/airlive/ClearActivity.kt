@@ -1784,6 +1784,7 @@ private fun RecordScreen(s: UiState) {
                 SwitchRow("Check in when I stop", if (c.on) "During a recording, after ${c.minutes} min still" else "Off", c.on) { a.trail(TrailCmd.SetSafety(c.copy(on = it, number = num))) }
             }
             if (c.on) needs("record.safety", s)?.let { Gap(8); NeedsBlock(it) }
+            if (c.on && t.askOff) { Gap(8); ToneLine("Safety cannot ask you now, so no text will go: Air Live's notifications, or its Safety check-in ones, are off in the phone's settings.", Tone.WATCH) }
             SubTitle("Ask after")
             val mins = listOf(5, 10, 20, 30)
             ChoiceChips(mins.map { "$it min" }, mins.indexOf(c.minutes)) { a.trail(TrailCmd.SetSafety(c.copy(minutes = mins[it], number = num))) }
@@ -1791,6 +1792,8 @@ private fun RecordScreen(s: UiState) {
             Field(num, { v -> num = v.filter { it.isDigit() || it == '+' }.take(16); a.trail(TrailCmd.SetSafety(c.copy(number = num))) }, "One contact's phone number", phone = true)
             Gap(8)
             Note("Only during a recording: if you stay still that long, the phone asks “OK?” for 60 seconds. With no answer, one text with a map link to your last place goes to this number, at your carrier's normal rate, once per outing. Nothing else is sent.")
+            Gap(8)
+            Note("It works in a recording you start yourself. One that starts by itself ends after 3 minutes still, before Safety can ask.")
         }
         Section("GPS signal") {
             val sats = t.sats

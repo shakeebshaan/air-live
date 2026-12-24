@@ -69,6 +69,9 @@ private fun needsStep(p: Perm) = p.grant == Grant.BACKGROUND_LOCATION || p.grant
 /** A full-screen step: progress (optional), scrolling body, buttons pinned at the bottom. */
 @Composable
 private fun StepFrame(top: (@Composable ColumnScope.() -> Unit)? = null, foot: @Composable ColumnScope.() -> Unit, body: @Composable ColumnScope.() -> Unit) {
+    // 6.0.1 P-601-7: while a step is up the bug button is the right-edge tab, inside the step's 24 dp side padding, so
+    // it covers none of the pinned buttons (and the body needs no extra room for it)
+    BugCover()
     Column(Modifier.fillMaxSize().statusBarsPadding()) {
         Column(
             Modifier.weight(1f).fillMaxWidth().verticalScroll(rememberScrollState()).padding(horizontal = 24.dp).padding(top = 16.dp, bottom = 16.dp),

@@ -32,6 +32,7 @@ import android.os.Handler
 import android.os.IBinder
 import android.os.Looper
 import android.os.PowerManager
+import android.os.SystemClock
 import android.telephony.SmsManager
 import androidx.core.app.NotificationChannelCompat
 import androidx.core.app.NotificationCompat
@@ -99,6 +100,8 @@ data class TrailUi(
     /** D21: seconds left to answer "OK?" (worked out each second while asking). */
     val askLeft: Int = 0,
     val sent: Boolean = false,
+    /** 6.0.2: Safety is on and its question could not be shown (notifications, or its channel, off). */
+    val askOff: Boolean = false,
     val turn: TurnCfg = TurnCfg(),
     val turned: Boolean = false,
     val arrow: Double? = null,
@@ -123,6 +126,18 @@ data class TrailUi(
     val rooms: RoomsUi = RoomsUi(),
     /** 5.2 B4 (E11): the Wi-Fi place log. */
     val wifiLog: WifiLogUi = WifiLogUi(),
+)
+
+/**
+ * The cards worked out off the main thread (this) start from the page as it was then: what the page itself changes comes from
+ * [now], the page as it is when they land. 6.0.2: the Safety switch, number and minutes too (airC-B02: a change made
+ * meanwhile jumped back until the next start). The turn-around, ghost, weather and band-spot half of airC-B02 is 6.1's.
+ */
+fun TrailUi.keeping(now: TrailUi): TrailUi = copy(
+    cfg = now.cfg, sats = now.sats, rssi = now.rssi, finding = now.finding, askAt = now.askAt, askLeft = now.askLeft, sent = now.sent, askOff = now.askOff,
+    turned = now.turned, arrow = now.arrow, ghostGap = now.ghostGap, wifiPlace = now.wifiPlace, safety = now.safety,
+    range = now.range, ref = now.ref, weekFrom = now.weekFrom, colour = now.colour, view = now.view, week = now.week, first = now.first,
+    blocks = now.blocks, bytes = now.bytes, rooms = now.rooms,
 )
 
 data class AutoRun(val date: LocalDate, val start: Long, val end: Long, val mode: Doing, val metres: Double, val avgBpm: Int?, val flatPace: Double?)
@@ -753,8 +768,6 @@ class TrailCtl(private val app: Context, private val host: Engine) {
     private var visible = false
     private var tick = 0L
     private var ghostPts: List<Pt> = emptyList()
-    private var stillSince: Long? = null
-    private var lastMoveP: Pt? = null
     private var gnss: GnssStatus.Callback? = null
     private var scanCb: ScanCallback? = null
     private var busy = false
@@ -764,6 +777,37 @@ class TrailCtl(private val app: Context, private val host: Engine) {
     private var t: TrailUi
         get() = host.ui.trail
         set(v) = host.setTrail(v)
+
+    /** 6.0.2: D21's state and rules ([SafetyRun]); what it asks for on the phone. */
+    private val safe = SafetyRun(System.currentTimeMillis(), object : SafetyRun.Out {
+        override fun kept(): String? = prefs.getString("safetyRun", null)
+
+        @SuppressLint("ApplySharedPref") // on disk before the text goes: an app killed right after never texts twice
+        override fun keep(line: String) { prefs.edit().putString("safetyRun", line).commit() }
+
+        override fun ask(minutes: Int): Boolean =
+            Nudges.safety(app, "OK?", "No movement for $minutes minutes. Tap I'm OK within a minute, or one text goes to your contact.", question = true)
+
+        override fun text(number: String): Boolean {
+            val s = host.ui
+            val here = s.track.lastOrNull()
+            return sendSms(number, Safety.text(s.lat ?: here?.lat, s.lon ?: here?.lon))
+        }
+
+        override fun waiting() { Nudges.safety(app, "Safety is waiting for GPS", "It cannot tell if you stopped.") }
+
+        override fun clear() = Nudges.dropQuestion(app)
+    })
+
+    private fun showSafe() {
+        if (t.askAt != safe.askAt || t.askLeft != safe.left || t.sent != safe.sent) t = t.copy(askAt = safe.askAt, askLeft = safe.left, sent = safe.sent)
+    }
+
+    /** The card's line that the question cannot be shown now: Safety is never off without a word. */
+    private fun showAskOff() {
+        val off = t.safety.on && !Nudges.canSafety(app)
+        if (off != t.askOff) t = t.copy(askOff = off)
+    }
 
     /** 5.1 C: rooms at home, run inside this controller (reads and writes TrailUi.rooms). */
     val rooms = RoomCtl(
@@ -793,6 +837,7 @@ class TrailCtl(private val app: Context, private val host: Engine) {
                 wifiLog = t.wifiLog.copy(on = WifiLog.on(app), set = WifiLog.isSet(app), fine = Trails.fine(app), bg = Trails.background(app)))
             // E11: a permission given since (or taken away) starts or stops the Wi-Fi place log
             WifiLog.arm(app)
+            showAskOff()
             refreshFacts()
             startSky()
         } else {
@@ -867,10 +912,14 @@ class TrailCtl(private val app: Context, private val host: Engine) {
             }
             is TrailCmd.SetSafety -> {
                 prefs.edit().putString("safety", c.cfg.line()).apply()
-                if (c.cfg.on && !t.safety.on) host.hostAskPerms(arrayOf(Manifest.permission.SEND_SMS))
+                // its question is a notification: both asked for (Android 13 on)
+                if (c.cfg.on && !t.safety.on) host.hostAskPerms(
+                    if (Build.VERSION.SDK_INT >= 33) arrayOf(Manifest.permission.SEND_SMS, Manifest.permission.POST_NOTIFICATIONS) else arrayOf(Manifest.permission.SEND_SMS),
+                )
                 t = t.copy(safety = c.cfg)
+                showAskOff()
             }
-            TrailCmd.SafeOk -> { stillSince = now; t = t.copy(askAt = 0) }
+            TrailCmd.SafeOk -> { safe.ok(SystemClock.elapsedRealtime()); showSafe() }
             is TrailCmd.SetTurn -> { prefs.edit().putString("turn", c.cfg.line()).apply(); t = t.copy(turn = c.cfg, turned = false) }
             is TrailCmd.Export -> export(c.date)
             TrailCmd.Retry -> { t = t.copy(viewFailed = false); view() }
@@ -1014,19 +1063,16 @@ class TrailCtl(private val app: Context, private val host: Engine) {
         if (visible && tick % 60 == 1L) wifi()
         rooms.second(nowMs, visible && host.screenNow() == "places")
         if (visible && t.wxOn && nowMs - wxAt > 3_600_000L) weather()
-        if (s.recording) live(nowMs, s) else if (t.askAt != 0L || t.turned || t.ghostGap != null || t.arrow != null) {
-            stillSince = null
-            t = t.copy(askAt = 0, sent = false, turned = false, ghostGap = null, arrow = null)
-        }
+        if (s.recording) live(s) else if (t.turned || t.ghostGap != null || t.arrow != null) t = t.copy(turned = false, ghostGap = null, arrow = null)
+        // D21, also with no recording (Stop tapped counts as none): that clears it
+        safe.second(SystemClock.elapsedRealtime(), nowMs, s.trackStart.takeIf { s.recording && !host.stopping }, t.safety, s.track)
+        showSafe()
+        if (visible && tick % 5 == 0L) showAskOff()
     }
 
-    /** D18 ghost, D21 safety, D25 turn-around: only during a recording. */
-    private fun live(now: Long, s: UiState) {
+    /** D18 ghost, D25 turn-around: only during a recording. */
+    private fun live(s: UiState) {
         val track = s.track
-        val here = track.lastOrNull()
-        val lm = lastMoveP
-        if (here != null && (lm == null || TrackMath.dist(lm, here) > 25)) { lastMoveP = here; stillSince = now }
-        if (stillSince == null) stillSince = now
         val metres = s.trackStats?.distanceM ?: 0.0
         // D18
         if (t.ghost != null) {
@@ -1043,38 +1089,15 @@ class TrailCtl(private val app: Context, private val host: Engine) {
                 Nudges.nudge(app, "Half-way: turn around", "The arrow on PLACES points back to the start.", open = TrailService.OPEN)
             } else if (t.turned && arrow != t.arrow) t = t.copy(arrow = arrow)
         }
-        // D21
-        when (Safety.step(t.safety, s.recording, stillSince, now, t.askAt, t.sent)) {
-            Safety.Step.ASK -> {
-                t = t.copy(askAt = now)
-                Nudges.nudge(app, "OK?", "No movement for ${t.safety.minutes} minutes. Open Air Live and tap I'm OK within a minute, or one text goes to your contact.", open = TrailService.OPEN)
-            }
-            Safety.Step.SEND -> {
-                t = t.copy(sent = true, askAt = 0)
-                sendSms(t.safety.number, Safety.text(s.lat ?: here?.lat, s.lon ?: here?.lon))
-            }
-            Safety.Step.NONE -> {}
-        }
-        if (t.askAt != 0L) {
-            val left = (Safety.COUNTDOWN_S - ((now - t.askAt) / 1000).toInt()).coerceAtLeast(0)
-            if (left != t.askLeft) t = t.copy(askLeft = left)
-        }
     }
 
+    /** The one safety text ([Safety.hand]): true = handed to Android. */
     @SuppressLint("MissingPermission")
-    private fun sendSms(number: String, text: String) {
-        if (app.checkSelfPermission(Manifest.permission.SEND_SMS) != PackageManager.PERMISSION_GRANTED) {
-            Nudges.nudge(app, "Safety text not sent", "Air Live may not send texts: allow SMS for it on the PLACES page.", open = TrailService.OPEN)
-            return
-        }
-        try {
+    private fun sendSms(number: String, text: String): Boolean =
+        Safety.hand(app.checkSelfPermission(Manifest.permission.SEND_SMS) == PackageManager.PERMISSION_GRANTED, { title, line -> Nudges.safety(app, title, line) }) {
             val sm = if (Build.VERSION.SDK_INT >= 31) app.getSystemService(SmsManager::class.java) else @Suppress("DEPRECATION") SmsManager.getDefault()
             sm.sendTextMessage(number, null, text, null, null)
-            Nudges.nudge(app, "Safety text sent", "One text with your last place went to your contact.", open = TrailService.OPEN)
-        } catch (e: Exception) {
-            Nudges.nudge(app, "Safety text failed", e.javaClass.simpleName, open = TrailService.OPEN)
         }
-    }
 
     // ------------------------------------------------------------ D8 satellites
 
@@ -1243,8 +1266,7 @@ class TrailCtl(private val app: Context, private val host: Engine) {
                 val zone = ZoneId.systemDefault()
                 val r = try { withContext(Dispatchers.Default) { work(ui0, sessions, zone, running) } } catch (_: Exception) { null }
                 if (r != null) {
-                    t = r.first.copy(cfg = t.cfg, running = TrailService.running, sats = t.sats, rssi = t.rssi, finding = t.finding, askAt = t.askAt, askLeft = t.askLeft, sent = t.sent, turned = t.turned, arrow = t.arrow, ghostGap = t.ghostGap, wifiPlace = t.wifiPlace,
-                        range = t.range, ref = t.ref, weekFrom = t.weekFrom, colour = t.colour, view = t.view, week = t.week, first = t.first, blocks = t.blocks, bytes = t.bytes, rooms = t.rooms)
+                    t = r.first.keeping(t).copy(running = TrailService.running)
                     host.addSessions(r.second)
                 }
             } while (again)

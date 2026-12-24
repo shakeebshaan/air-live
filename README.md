@@ -9,9 +9,12 @@ No account, no cloud, no analytics: your data stays on your phone.
 
 [**Download the APK**](https://github.com/shakeebshaan/air-live/releases/latest) · Android 8.0 or newer · [What is new](https://github.com/shakeebshaan/air-live/releases)
 
+> **On 4.0, 6.0.0 or 6.0.1 with the Safety check-in on?** Those versions can text your contact by mistake. Update to
+> [6.0.2](https://github.com/shakeebshaan/air-live/releases/tag/v6.0.2), or keep the check-in off until you do.
+
 ![Air Live: the MOVE, HEART, WORKOUTS and SLEEP tabs](docs/screens.png)
 
-The screens above use made-up data, not anyone's real data.
+The screens above use made-up data, not anyone's real data. They were made with 6.0.0, before the bug button.
 
 ## What it shows
 
@@ -34,6 +37,18 @@ with the phone's font size. Numbers the app works out itself say so and explain 
 heart stays high while you are still, or under a floor outside your sleep hours, for most of the window, or when you
 leave the zone you picked. They work only while the band is linked to the phone (Air Live open or recording). Not a
 medical alarm.
+
+**Safety check-in** (WORKOUTS > Record a route, off until you switch it on): when GPS has shown you in one place for the
+minutes you chose (5 to 30), the phone asks "OK?". With no answer in 60 seconds, one text with a map link to your last
+place goes to the one number you typed. Its limits:
+
+- It works only in a recording you start yourself, and sends at most one text in a recording.
+- Only **I'm OK** answers it, on the page or on the notification. Swiping the question away or walking on does not.
+- Where GPS is weak it may ask late or not at all, and lost GPS never asks. Do not rely on it alone.
+- If the question cannot be shown (notifications off), no text goes and the page says so.
+
+**Bug button** (on every page; Settings > Bug button switches it off): it takes a picture of the page you are on, adds
+your note and opens the share sheet.
 
 ## How it works
 
@@ -74,9 +89,11 @@ medical alarm.
   ([Groq: Your data](https://console.groq.com/docs/your-data), read 8 Dec 2026).
 - Camera view (Tools > Show) asks for the camera only when you tap **Start camera**; the picture is drawn on the
   screen under your live readings and is never saved or sent. The camera is never used for heart readings.
-- The safety check-in sends one text to the one number you type, only after an unanswered "OK?" on a recorded outing.
+- The Safety check-in sends one text, with your last place, to the one number you type, only after an unanswered "OK?" in
+  a recording you started. It needs the SMS permission; without it no text can go.
 - The Health Connect update link opens the Play Store, only when you tap it.
-- A log or a GPX file leaves the phone only when you tap **Share** yourself.
+- A log or a GPX file leaves the phone only when you tap **Share** yourself. A bug button report (the page's picture, your
+  note and a line with the app version, page, time and band link) goes only to the app you pick in the share sheet.
 
 ## Set up
 
@@ -126,7 +143,7 @@ cannot run it.
 
 ## Feedback
 
-Issues and ideas are welcome.
+Issues and ideas are welcome. Issues are public: leave out pictures that show your own numbers.
 
 ## Notes
 

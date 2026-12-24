@@ -185,6 +185,9 @@ private fun Tabs(s: UiState, a: Actions, startTab: Int, startStack: List<String>
         if (stacks[t].lastOrNull() != id) { stacks[t].clear(); stacks[t].add(id) }
     }
     LaunchedEffect(tab, route) { a.onScreen(route ?: TABS[tab]) }
+    // 6.0.1: the page the bug button's report names (nothing outside the tabs: Setup)
+    androidx.compose.runtime.SideEffect { BugNow.at(tab, route) }
+    androidx.compose.runtime.DisposableEffect(Unit) { onDispose { BugNow.at(null, null) } }
     val host = remember { SheetHost { custom = it } }
     CompositionLocalProvider(LocalNav provides nav, LocalSheetHost provides host) { Box(Modifier.fillMaxSize()) {
         Column(Modifier.fillMaxSize()) {
@@ -297,7 +300,8 @@ const val TRENDS_CARDS_ROUTE = "trends-cards"
  */
 @Composable
 fun TabScreen(tab: Int, s: UiState, headline: String, sub: String?, bar: String? = null, content: @Composable ColumnScope.() -> Unit) {
-    val scroll = rememberSaveable(saver = ScrollState.Saver) { ScrollState(0) }
+    val start = pageScrollStart()
+    val scroll = rememberSaveable(saver = ScrollState.Saver) { ScrollState(start) }
     TopOnNonce(scroll)
     val rl = LookNow.redline
     Column(Modifier.fillMaxSize().then(if (rl) Modifier.twill() else Modifier.statusBarsPadding())) {
@@ -310,8 +314,9 @@ fun TabScreen(tab: Int, s: UiState, headline: String, sub: String?, bar: String?
         ) {
             if (headline.isNotEmpty()) Headline(headline, sub) else Spacer(Modifier.height(0.dp))
             content()
-            // 6.0 row 5: room under the last card on every tab, so no line ever ends at the tab bar
-            Spacer(Modifier.height(Space.endPad - Space.cardGap))
+            // 6.0 row 5: room under the last card on every tab, so no line ever ends at the tab bar; 6.0.1: and room to
+            // scroll the last card clear of the bug button
+            Spacer(Modifier.height(Space.endPad - Space.cardGap + bugRoom(underBar = true)))
         }
     }
 }
@@ -319,7 +324,8 @@ fun TabScreen(tab: Int, s: UiState, headline: String, sub: String?, bar: String?
 /** A detail: back + title + (i), past-day banner, sections 32 apart. */
 @Composable
 fun DetailScreen(title: String, info: InfoText?, content: @Composable ColumnScope.() -> Unit) {
-    val scroll = rememberSaveable(saver = ScrollState.Saver) { ScrollState(0) }
+    val start = pageScrollStart()
+    val scroll = rememberSaveable(saver = ScrollState.Saver) { ScrollState(start) }
     val s = LocalState.current
     Column(Modifier.fillMaxSize().then(if (LookNow.redline) Modifier.twill() else Modifier).statusBarsPadding()) {
         DetailTopBar(title, info, scroll.value > 0)
@@ -329,8 +335,9 @@ fun DetailScreen(title: String, info: InfoText?, content: @Composable ColumnScop
             verticalArrangement = Arrangement.spacedBy(24.dp),
         ) {
             content()
-            // 6.0 row 5: the same room under the last section of every deeper page
-            Spacer(Modifier.height(Space.endPad - 24.dp))
+            // 6.0 row 5: the same room under the last section of every deeper page; 6.0.1: and room to scroll it clear
+            // of the bug button
+            Spacer(Modifier.height(Space.endPad - 24.dp + bugRoom(underBar = false)))
         }
     }
 }
@@ -374,9 +381,11 @@ fun BoxScope.Sheet(visible: Boolean, onClose: () -> Unit, content: @Composable C
         enter = if (still) EnterTransition.None else slideInVertically(tween(Motion.LONG, easing = Motion.decelerate)) { it },
         exit = if (still) ExitTransition.None else slideOutVertically(tween(Motion.MEDIUM, easing = Motion.accelerate)) { it },
     ) {
+        // 6.0.1 C-6: while a sheet is up the bug button is the right-edge tab, inside the sheet's 24 dp side padding
+        BugCover()
         Column(
             Modifier.fillMaxWidth().clip(Radius.sheet).background(air.surface2).clickable(remember { MutableInteractionSource() }, null) {}
-                .navigationBarsPadding().padding(top = 12.dp).verticalScroll(rememberScrollState()),
+                .navigationBarsPadding().padding(top = 12.dp).verticalScroll(rememberScrollState(pageScrollStart())),
         ) {
             Box(Modifier.align(Alignment.CenterHorizontally).size(32.dp, 4.dp).clip(Radius.full).background(air.outline))
             Spacer(Modifier.height(16.dp))
